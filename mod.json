@@ -1,0 +1,306 @@
+{
+ "id": "cross-tag",
+ "name": "Cross Tag (4-Member Tag Team + HUD)",
+ "version": "1.0.0",
+ "author": "engineer-b",
+ "description": "Self-contained 4-member local tag-team squad mod for BlazBlue Entropy Effect (Roguelike Mind Training, Squad Tryout, Squad Challenge, Squad BossRush, top-left Squad HUD, custom 4 tag keys, configurable joint multiplier, slow-motion tag toggle, experimental Optimization Mode, and multi-language UI).",
+ "gameBuilds": [
+  "26424974"
+ ],
+ "dependencies": [],
+ "content": {
+  "tables": {
+   "PlayerBattleTriggerDetail": [
+    {
+     "$new": true,
+     "Idx": 980001,
+     "Lvl": 1,
+     "Name": "local-squad: linger invuln & guard-safe",
+     "Value": [0.0],
+     "Pvpvalue": [0.0],
+     "TrigType": "Behit_2",
+     "OPFunc": "trLS_lingerBehit",
+     "UiShowType": "HideCD"
+    },
+    {
+     "$new": true,
+     "Idx": 980002,
+     "Lvl": 1,
+     "Name": "local-squad: off-field hit damage numbers",
+     "Value": [0.0],
+     "Pvpvalue": [0.0],
+     "TrigType": "BoxHit_3",
+     "OPFunc": "trLS_hitNum",
+     "UiShowType": "HideCD"
+    },
+    {
+     "$new": true,
+     "Idx": 980003,
+     "Lvl": 1,
+     "Name": "local-squad: damage potential icon",
+     "Value": [0.0],
+     "Pvpvalue": [0.0],
+     "UiShowType": "CD"
+    }
+   ]
+  },
+  "bundleClones": [
+   {
+    "from": "effect/prefab/common/heroout_001",
+    "to": "effect/prefab/common/lsheroout_001",
+    "rename": [
+     "HeroOut_001",
+     "LSHeroOut_001"
+    ],
+    "deactivate": [
+     "andi01",
+     "glow01"
+    ]
+   }
+  ],
+  "locale": {
+   "enu": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Squad Tryout",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Squad Challenge",
+    "EntryDialog_IOTV_EnterSquadBossRush": "Squad BossRush"
+   },
+   "chs": {
+    "EntryDialog_IOTV_EnterSquadTryout": "联合试用",
+    "EntryDialog_IOTV_EnterSquadChallenge": "联合意识挑战",
+    "EntryDialog_IOTV_EnterSquadBossRush": "联合意识试炼（BossRush）"
+   },
+   "cht": {
+    "EntryDialog_IOTV_EnterSquadTryout": "聯合試用",
+    "EntryDialog_IOTV_EnterSquadChallenge": "聯合意識挑戰",
+    "EntryDialog_IOTV_EnterSquadBossRush": "聯合意識試煉（BossRush）"
+   },
+   "jpn": {
+    "EntryDialog_IOTV_EnterSquadTryout": "チーム試用",
+    "EntryDialog_IOTV_EnterSquadChallenge": "チーム意識挑戦",
+    "EntryDialog_IOTV_EnterSquadBossRush": "チーム意識試練（BossRush）"
+   },
+   "kor": {
+    "EntryDialog_IOTV_EnterSquadTryout": "스쿼드 체험",
+    "EntryDialog_IOTV_EnterSquadChallenge": "스쿼드 의식 도전",
+    "EntryDialog_IOTV_EnterSquadBossRush": "스쿼드 보스 러시 (BossRush)"
+   },
+   "deu": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Squad-Test",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Squad-Herausforderung",
+    "EntryDialog_IOTV_EnterSquadBossRush": "Squad-BossRush"
+   },
+   "esp": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Prueba de escuadrón",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Desafío de escuadrón",
+    "EntryDialog_IOTV_EnterSquadBossRush": "BossRush de escuadrón"
+   },
+   "fac": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Essai d'escouade",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Défi d'escouade",
+    "EntryDialog_IOTV_EnterSquadBossRush": "BossRush d'escouade"
+   },
+   "ptb": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Teste de esquadrão",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Desafio de esquadrão",
+    "EntryDialog_IOTV_EnterSquadBossRush": "BossRush de esquadrão"
+   },
+   "rus": {
+    "EntryDialog_IOTV_EnterSquadTryout": "Тест отряда",
+    "EntryDialog_IOTV_EnterSquadChallenge": "Испытание отряда",
+    "EntryDialog_IOTV_EnterSquadBossRush": "Босс-раш отряда (BossRush)"
+   }
+  },
+  "js": [
+   {
+    "file": "data/js/gameplay/playertrigger/PlayerTriggerFuncs",
+    "appendFile": "files/tagtriggers.js"
+   },
+   {
+    "file": "data/js/gameplay/battle/BattleJs",
+    "appendFile": "files/squad.js"
+   },
+   {
+    "file": "data/js/gameplay/battle/BattleJs",
+    "appendFile": "files/combo.js"
+   },
+   {
+    "file": "data/js/server/model/BreedDungeon",
+    "replace": [
+     [
+      "this.potentialRandomGenerator.RandomAllOrderPotential(1,[],this.rewardInfo.potentialNotOccur)",
+      "(globalThis.__lsSquad?.offerGenerator?.(this,Potential_1.PotentialUtils.OrderPotentialRandomGenerator,\"available\")??this.potentialRandomGenerator).RandomAllOrderPotential(1,[],this.rewardInfo.potentialNotOccur)"
+     ],
+     [
+      "this.potentialRandomGenerator.RandomAllOrderPotential(Misc_1.Misc.potentialRandomMisc.potentialRandomCount,e?this.rewardInfo.potentialRefreshRecord:[],s)",
+      "(globalThis.__lsSquad?.offerGenerator?.(this,Potential_1.PotentialUtils.OrderPotentialRandomGenerator,e?\"reroll\":\"draw\")??this.potentialRandomGenerator).RandomAllOrderPotential(Misc_1.Misc.potentialRandomMisc.potentialRandomCount,e?this.rewardInfo.potentialRefreshRecord:[],s)"
+     ],
+     [
+      "this.potentialRandomGenerator.UpdatePotential(t)",
+      "(globalThis.__lsSquad?.offerGenerator?.(this,Potential_1.PotentialUtils.OrderPotentialRandomGenerator,\"select\")??this.potentialRandomGenerator).UpdatePotential(t)"
+     ],
+     [
+      "this.addResource(P.EBreedDungeonResType.Coin,t,!1),this.addRefreshCount(o),WindowUtil_1.default.QueueMessages(Util_1.U.GetLocale(\"TipPotentialFull\",t))",
+      "t=globalThis.__lsSquad?.quarterSkipCoin?.(t)??t,this.addResource(P.EBreedDungeonResType.Coin,t,!1),this.addRefreshCount(o),WindowUtil_1.default.QueueMessages(Util_1.U.GetLocale(\"TipPotentialFull\",t))"
+     ],
+     [
+      "this.addResource(P.EBreedDungeonResType.Coin,t,!1),this.addRefreshCount(o),WindowUtil_1.default.QueueMessages(Util_1.U.GetLocale(\"TipBlessFull\",t))",
+      "t=globalThis.__lsSquad?.quarterSkipCoin?.(t)??t,this.addResource(P.EBreedDungeonResType.Coin,t,!1),this.addRefreshCount(o),WindowUtil_1.default.QueueMessages(Util_1.U.GetLocale(\"TipBlessFull\",t))"
+     ]
+    ]
+   },
+   {
+    "file": "data/js/window/battle/BattleUI_Standalone",
+    "replace": [
+     [
+      "n.SetPlayer(l.Battle.PlayerSelf),n.ListParams.Clear();",
+      "(globalThis.__lsSquadOwns&&globalThis.__lsSquad?.appendDamagePotentialGroups?.(i,r),n.SetPlayer(l.Battle.PlayerSelf)),n.ListParams.Clear();"
+     ],
+     [
+      "d.PotentialId=o.ids[0],Xlsx_1.Xlsx.BaseActorPotentialConf.Get(d.PotentialId)",
+      "d.PotentialId=(globalThis.__lsSquadOwns&&!(o.actionId??0)?o.ids.find(id=>Xlsx_1.Xlsx.BaseActorPotentialConf.Get(id)?.isUltraSkill):void 0)??o.ids[0],Xlsx_1.Xlsx.BaseActorPotentialConf.Get(d.PotentialId)"
+     ],
+     [
+      "d.TriggerId=f.triggerInfo.id,",
+      "d.TriggerId=f.triggerInfo?.id??o.triggerId??0,"
+     ]
+    ]
+   },
+   {
+    "file": "data/js/window/BreedPrepareUI",
+    "appendFile": "files/squadflow.js"
+   },
+   {
+    "file": "data/js/manager/TsDialogManager",
+    "appendFile": "files/tryouttv.js"
+   },
+   {
+    "file": "data/js/window/dialog/TsDialogCmdHandler",
+    "appendFile": "files/tryoutcmd.js"
+   },
+   {
+    "file": "data/js/window/BattlePrepareFesActor",
+    "appendFile": "files/tryoutsel.js"
+   },
+   {
+    "file": "data/js/window/BattlePrepareFesActor_Mobile",
+    "appendFile": "files/tryoutsel.js"
+   },
+   {
+    "file": "data/js/gameplay/battletryout/BattleTryoutRun",
+    "appendFile": "files/tryoutpre.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeLevel",
+    "appendFile": "files/challengelevel.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeLevel_Mobile",
+    "appendFile": "files/challengelevel.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeFesActor",
+    "appendFile": "files/challengesel.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeFesActor_Mobile",
+    "appendFile": "files/challengesel.js"
+   },
+   {
+    "file": "data/js/gameplay/battlechanlenge/BattleChallengeRun",
+    "appendFile": "files/challengerun.js"
+   },
+   {
+    "file": "data/js/gameplay/battlechanlenge/BattleChallengeHandler",
+    "appendFile": "files/challengerun.js"
+   },
+   {
+    "file": "data/js/gameplay/battle/BattleChallenge",
+    "appendFile": "files/challengerun.js"
+   },
+   {
+    "file": "data/js/server/model/BattleChallenge",
+    "appendFile": "files/challengerun.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushSelectActor",
+    "appendFile": "files/bossrushsel.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushSelectActor_Mobile",
+    "appendFile": "files/bossrushsel.js"
+   },
+   {
+    "file": "data/js/gameplay/battleteambossrush/BattleTeamBossRushRun",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/gameplay/battleteambossrush/BattleTeamBossRushRunUtil",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/gameplay/battle/BattleTeamBossRush",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushChooseReward",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/window/battle/BattleUIFinishBossRush",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/server/model/BattlelBossRush",
+    "appendFile": "files/bossrushrun.js"
+   },
+   {
+    "file": "data/js/window/battle/BattleUI",
+    "appendFile": "files/squadui.js"
+   },
+   {
+    "file": "data/js/window/GameSettings",
+    "appendFile": "files/settings.js"
+   },
+   {
+    "file": "data/js/window/battle/BattleChooseStrategy",
+    "appendFile": "files/quicksell.js"
+   },
+   {
+    "file": "data/js/window/battle/BattleChoosePotential",
+    "appendFile": "files/quicksell.js"
+   },
+   {
+    "file": "data/js/window/battle/BattleChoosePotential_Standard",
+    "appendFile": "files/quicksell.js"
+   },
+   {
+    "file": "data/js/gameplay/battlebreedprepare/SceneUIFesSelect",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeFesActor",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/window/BattleChallengeFesActor_Mobile",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushSelectActor",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushSelectActor_Mobile",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/gameplay/bossrush/BossRushCoopSelectActor",
+    "appendFile": "files/quickhold.js"
+   },
+   {
+    "file": "data/js/window/FinalBossSelectFes",
+    "appendFile": "files/quickhold.js"
+   }
+  ]
+ }
+}
