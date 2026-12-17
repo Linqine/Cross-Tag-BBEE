@@ -1,4 +1,4 @@
-# Cross Tag — 4-Character Local Tag Team Mod
+# Cross Tag — Local Tag Team Mod
 
 **BlazBlue Entropy Effect (Steam)** · Version `1.0.0`
 
@@ -31,7 +31,7 @@ No third-party mod manager or extra dependencies are required (works both **stan
   - **Optimization Mode / 优化模式** *(Experimental)*: Off (Default) / On. When enabled, supported lingering switched-out characters automatically finish held charge ultimates or follow-up inputs if the corresponding Potential is unlocked and SP/MP allow.
   - **Quick Sell Rewards / 简化出售确认**: Off (Default) / On. Skip hold-to-confirm delays and secondary confirmation popups when selling/skipping Potentials and Tactics.
   - **Skip Other Hold Prompts / 跳过其他长按**: Off (Default) / On. Shorten hold-to-confirm deploy buttons after selecting characters/Evotypes across modes to a brief tap-hold (excludes delete/unlock).
-  - **Tag Keys 1~4 / 联合切人键 1~4**: Full per-slot key rebinding (single keys, `Alt/Ctrl/Shift` combos, or mouse side buttons).
+  - **Tag Keys / 联合切人键**: Full per-slot key rebinding (single keys, `Alt/Ctrl/Shift` combos, or mouse side buttons).
   - **Reset Cross Tag Defaults / 恢复联合默认设置**: Restores default multiplier, toggles, and all 4 tag keys.
 - **Multi-Language UI / 多语言界面支持**
   - Automatically follows your in-game language: **English**, **简体中文**, **繁體中文**, **日本語**, **한국어** (Western locales fall back cleanly to English).
