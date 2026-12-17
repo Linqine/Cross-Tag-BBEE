@@ -13,7 +13,7 @@ No third-party mod manager or extra dependencies are required (works both **stan
 
 ## Features / 核心功能
 
-- **4-Member Local Tag Team / 四人本地联合切人**
+- **4-Member Local Tag Team / 本地联合切人**
   - Switch manually between up to 4 characters at any time in combat (default: `Alt + 1 / 2 / 3 / 4`, or click any slot in Settings to bind custom keys, combos, or mouse side buttons).
   - Outgoing character completes active animations/skills briefly before leaving the field (`Linger`), while the incoming character performs a dash entry.
   - Automatic switch on death; squad members revive at the start of the next room.
