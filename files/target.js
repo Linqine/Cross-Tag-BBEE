@@ -3,10 +3,10 @@
  * ---------------------------------------------------------------------
  * Appended to BattleJs. Exposes read/query contract at globalThis.__lsTarget.
  * Design principles:
- *   - Manual opt-in only: nothing is auto-locked unless the player presses Tab.
- *   - Short press Tab (< 350ms): lock best alive enemy (Boss > nearest),
+ *   - Manual opt-in only: nothing is auto-locked unless the player presses E.
+ *   - Short press E (< 350ms): lock best alive enemy (Boss > nearest),
  *     or cycle left-to-right across alive enemies if already locked.
- *   - Long press Tab (>= 350ms): cancel current lock immediately (with
+ *   - Long press E (>= 350ms): cancel current lock immediately (with
  *     progressive cancelProgress 0..1 for reticle feedback).
  *   - Zero foreground interference: NEVER touches PlayerSelf.Dir, Input,
  *     ActionMgr, or Camera. Only squad lingering/assist systems query it.
@@ -31,7 +31,7 @@
     try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " [target] " + m + "\n"); } catch (e) { }
   }
 
-  var HOLD_CANCEL_MS = 350;      // hold Tab >= 350ms to unlock
+  var HOLD_CANCEL_MS = 350;      // hold E >= 350ms to unlock
   var HOLD_FEEDBACK_MS = 80;     // start shrinking reticle feedback after 80ms hold
 
   var T = G.__LS_TARGET = {
@@ -224,7 +224,7 @@
     if (had) {
       T.lastClearReason = String(reason || "clear");
       T.lastClearMs = nowMs();
-      if (reason === "tab-hold" || reason === "manual") T.cancels++;
+      if (reason === "e-hold" || reason === "manual") T.cancels++;
       log("unlock uid=" + prevUid + " reason=" + T.lastClearReason);
     }
     return had;
@@ -319,13 +319,13 @@
     }
   }
 
-  function pollTabKey(battle) {
+  function pollLockKey(battle) {
     var I = null, K = null;
     try { I = CS.UnityEngine.Input; K = CS.UnityEngine.KeyCode; } catch (e0) { return; }
-    if (!I || !K || K.Tab === undefined) return;
+    if (!I || !K || K.E === undefined) return;
 
     var downNow = false;
-    try { downNow = !!I.GetKey(K.Tab); } catch (e1) { downNow = false; }
+    try { downNow = !!I.GetKey(K.E); } catch (e1) { downNow = false; }
     var clk = nowMs();
 
     if (downNow && !T.tabDown) {
@@ -335,7 +335,7 @@
     } else if (downNow && T.tabDown) {
       if (!T.tabCancelFired && (clk - T.tabDownMs) >= HOLD_CANCEL_MS) {
         T.tabCancelFired = true;
-        clear("tab-hold");
+        clear("e-hold");
       }
     } else if (!downNow && T.tabDown) {
       var wasCanceled = T.tabCancelFired;
@@ -366,7 +366,7 @@
       T.tabCancelFired = false;
       return;
     }
-    pollTabKey(battle);
+    pollLockKey(battle);
   }
 
   /* Register tick on BattleJs.NotifyTimeTick and BB_HUD_TICKS */
@@ -434,5 +434,5 @@
   };
 
   G.__lsTarget = api;
-  log("attach target lock-on (Tab short=lock/cycle, long>=350ms=unlock)");
+  log("attach target lock-on (E short=lock/cycle, long>=350ms=unlock)");
 })();

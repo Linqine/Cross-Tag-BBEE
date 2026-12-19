@@ -53,6 +53,7 @@
     angleIn: 0,
     angleOut: 0,
     lastMs: 0,
+    shownSaid: 0,
     err: {},
     ready: false
   };
@@ -153,8 +154,10 @@
     if (S.ready && S.ui === ui && S.root && !IsNull(S.root)) return true;
 
     try {
-      var uiRt = ui.transform;
-      if (!uiRt || IsNull(uiRt)) return false;
+      var uiRt = null;
+      try { if (ui.CsObj && !IsNull(ui.CsObj)) uiRt = ui.CsObj.transform; } catch (eC) { }
+      if (!uiRt || IsNull(uiRt)) { try { uiRt = ui.transform; } catch (eT) { } }
+      if (!uiRt || IsNull(uiRt)) { oops("no-parent", "ui.CsObj.transform missing"); return false; }
       /* Reuse textures across BattleUI rebuilds */
       if (!S.texInner || IsNull(S.texInner)) S.texInner = buildLayerTexture(innerSdf);
       if (!S.texOuter || IsNull(S.texOuter)) S.texOuter = buildLayerTexture(outerSdf);
@@ -307,7 +310,16 @@
       S.innerImg.color = new UE.Color(1.0, fg, fb, 0.96 * cancelAlpha);
       S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.04), Math.min(1, fb + 0.04), 0.90 * cancelAlpha);
 
-      if (!S.root.activeSelf) S.root.SetActive(true);
+      if (!S.root.activeSelf) {
+        S.root.SetActive(true);
+        if (!S.shownSaid) {
+          S.shownSaid = 1;
+          log("reticle show pos=" + pos.x.toFixed(2) + "," + pos.y.toFixed(2) +
+              " vp=" + vp.x.toFixed(3) + "," + vp.y.toFixed(3) +
+              " canvas=" + rw.toFixed(0) + "x" + rh.toFixed(0) +
+              " sz=" + baseSz.toFixed(0));
+        }
+      }
     } catch (e) {
       oops("tick", e);
     }
