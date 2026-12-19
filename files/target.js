@@ -31,8 +31,8 @@
     try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " [target] " + m + "\n"); } catch (e) { }
   }
 
-  var HOLD_CANCEL_MS = 350;      // hold E >= 350ms to unlock
-  var HOLD_FEEDBACK_MS = 80;     // start shrinking reticle feedback after 80ms hold
+  var HOLD_CANCEL_MS = 400;      // hold E >= 400ms to unlock
+  var HOLD_FEEDBACK_MS = 90;     // start shrinking reticle feedback after 90ms hold
 
   var T = G.__LS_TARGET = {
     markedUid: 0,
@@ -193,7 +193,27 @@
     return true;
   }
 
-  function getCandidates(battle) {
+  function resolveWorldCamera() {
+    try { if (CS.UnityEngine && CS.UnityEngine.Camera && CS.UnityEngine.Camera.main) return CS.UnityEngine.Camera.main; } catch (e0) { }
+    try {
+      var bt = getBattle();
+      if (bt && bt.BattleCamera) return bt.BattleCamera;
+    } catch (e1) { }
+    return null;
+  }
+
+  function isPosOnScreen(pos, cam) {
+    if (!pos) return false;
+    var c = cam || resolveWorldCamera();
+    if (!c || !CS.UnityEngine || !CS.UnityEngine.Vector3) return true;
+    try {
+      var vp = c.WorldToViewportPoint(new CS.UnityEngine.Vector3(pos.x, pos.y, 0));
+      if (!vp || vp.z < 0) return false;
+      return vp.x >= -0.02 && vp.x <= 1.02 && vp.y >= -0.02 && vp.y <= 1.02;
+    } catch (e) { return true; }
+  }
+
+  function getCandidates(battle, opts) {
     var bt = battle || getBattle();
     var out = [];
     if (!bt || !bt.PlayerObjMgr || !bt.PlayerObjMgr.ActorList) return out;
@@ -202,18 +222,42 @@
     var list = bt.PlayerObjMgr.ActorList;
     var cnt = 0;
     try { cnt = list.Count != null ? num(list.Count) : (list.length || 0); } catch (eC) { return out; }
+    var cam = resolveWorldCamera();
+    var onlyVisible = !!(opts && opts.onlyVisible);
     for (var i = 0; i < cnt; i++) {
       var a = null;
       try { a = (typeof list.get_Item === "function") ? list.get_Item(i) : list[i]; } catch (eI) { a = null; }
       if (!isValidEnemy(a, ps)) continue;
       var uid = uidOf(a);
+      var baseId = 0;
+      try { baseId = num(a.BaseID) || 0; } catch (eBi) { }
       var pos = actorPos(a);
+      var onScreen = isPosOnScreen(pos, cam);
+      if (onlyVisible && !onScreen) continue;
       var boss = isMonsterBoss(a);
-      var hp = NaN;
-      try { if (a.Attr) hp = fp(a.Attr.HP); } catch (eHp) { }
-      out.push({ actor: a, uid: uid, pos: pos, boss: boss, hp: hp });
+      var hp = NaN, maxHp = NaN;
+      try {
+        if (a.Attr) {
+          hp = fp(a.Attr.HP);
+          if (a.Attr.MaxHP !== undefined) maxHp = fp(a.Attr.MaxHP);
+          else if (a.Attr.HPMax !== undefined) maxHp = fp(a.Attr.HPMax);
+        }
+      } catch (eHp) { }
+      out.push({ actor: a, uid: uid, baseId: baseId, pos: pos, onScreen: onScreen, boss: boss, hp: hp, maxHp: maxHp });
     }
     return out;
+  }
+
+  function getSelectableCandidates(battle) {
+    var vis = getCandidates(battle, { onlyVisible: true });
+    /* Exclude static 1-HP props/traps when real combat enemies are visible on screen */
+    var real = vis.filter(function (c) { return !(isFinite(c.maxHp) && c.maxHp <= 1.5); });
+    if (real.length) return real;
+    if (vis.length) return vis;
+    /* Fallback: if camera check unavailable or no enemy currently inside frame, pick real enemies */
+    var all = getCandidates(battle, { onlyVisible: false });
+    var realAll = all.filter(function (c) { return !(isFinite(c.maxHp) && c.maxHp <= 1.5); });
+    return realAll.length ? realAll : all;
   }
 
   function clear(reason) {
@@ -240,9 +284,11 @@
     if (how === "lock") T.locks++;
     else if (how === "cycle") T.cycles++;
     log(how + " uid=" + T.markedUid +
+        (entry.baseId ? " id=" + entry.baseId : "") +
         (prevUid && prevUid !== T.markedUid ? " prev=" + prevUid : "") +
         " boss=" + (entry.boss ? 1 : 0) +
-        (isFinite(entry.hp) ? " hp=" + entry.hp.toFixed(0) : "") +
+        " vis=" + (entry.onScreen ? 1 : 0) +
+        (isFinite(entry.hp) ? " hp=" + entry.hp.toFixed(0) + (isFinite(entry.maxHp) ? "/" + entry.maxHp.toFixed(0) : "") : "") +
         (entry.pos ? " pos=" + entry.pos.x.toFixed(2) + "," + entry.pos.y.toFixed(2) : ""));
     return true;
   }
@@ -265,7 +311,7 @@
 
   function cycle(battle) {
     var bt = battle || getBattle();
-    var cands = getCandidates(bt);
+    var cands = getSelectableCandidates(bt);
     if (!cands.length) {
       if (T.markedActor || T.markedUid > 0) clear("no-enemies");
       return false;
@@ -434,5 +480,5 @@
   };
 
   G.__lsTarget = api;
-  log("attach target lock-on (E short=lock/cycle, long>=350ms=unlock)");
+  log("attach target lock-on (E short=lock/cycle visible, long>=400ms=unlock)");
 })();

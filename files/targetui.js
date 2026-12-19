@@ -5,13 +5,13 @@
  * globalThis.__lsTarget (runs via globalThis.BB_HUD_TICKS["cross-tag-target-ui"]).
  *
  * Visual design (procedural anti-aliased SDF RGBA Texture2D, zero bundle edits):
- *   - InnerRing: two bold opposing rounded-cap coral-red arcs + soft neon glow,
- *     rotating smoothly clockwise (+32 deg/s).
- *   - OuterRing: two thin opposing arcs + two short thick pill ticks + two
- *     top/bottom micro arcs with crisp gaps, counter-rotating (-48 deg/s).
- *   - Snap-in animation on lock/cycle: scale 1.48x -> 1.0x over 160ms with a
+ *   - MainRing: faithful stepped GvG notched caliper frame + two bold opposing
+ *     rounded-cap inner arcs + recessed notch bars, rotating smoothly clockwise.
+ *   - PillRing: two glowing outer rounded pills centered inside the two U-notches,
+ *     co-rotating with subtle GvG pulse and lock-on expansion snap.
+ *   - Snap-in animation on lock/cycle: scale 1.45x -> 1.0x over 160ms with a
  *     brief bright coral-white peak.
- *   - Hold-Tab cancel feedback: smoothly shrinks & fades as cancelProgress -> 1.
+ *   - Hold-E cancel feedback: smoothly shrinks & fades as cancelProgress -> 1.
  * ===================================================================== */
 (function () {
   "use strict";
@@ -63,15 +63,31 @@
     log("fail stage=" + stage + " e=" + String((e && (e.stack || e.message || e)) || e));
   }
 
-  var TEX_SIZE = 128;          // crisp with bilinear filtering; fast one-time SDF bake
-  var BASE_SIZE_1080P = 158;   // bold readable GvG reticle size at 1080p
-  var SPEED_INNER_DEG = 32;    // clockwise (negative Z in Unity 2D)
-  var SPEED_OUTER_DEG = -48;   // counter-clockwise (positive Z in Unity 2D)
+  var TEX_SIZE = 192;          // razor-sharp at 1080p/1440p with fast radial-band skip
+  var BASE_SIZE_1080P = 166;   // bold readable GvG reticle size at 1080p
+  var SPEED_ROT_DEG = 34;      // clockwise cohesive rotation (negative Z in Unity 2D)
+  var SDF_SCALE = 0.84;        // keeps outer glow inside texture bounds without clipping
   var SNAP_MS = 160;
   var DEG2RAD = Math.PI / 180;
 
   function V2(x, y) { return new UE.Vector2(x, y); }
   function V3(x, y, z) { return new UE.Vector3(x, y, z); }
+
+  function sdSeg(px, py, ax, ay, bx, by) {
+    var pax = px - ax, pay = py - ay;
+    var bax = bx - ax, bay = by - ay;
+    var denom = bax * bax + bay * bay + 1e-12;
+    var h = (pax * bax + pay * bay) / denom;
+    if (h < 0) h = 0;
+    else if (h > 1) h = 1;
+    var dx = pax - bax * h, dy = pay - bay * h;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function pt(r, deg) {
+    var a = deg * DEG2RAD;
+    return [r * Math.cos(a), r * Math.sin(a)];
+  }
 
   function sdArc(px, py, radius, halfThick, centerDeg, halfSpanDeg) {
     var rad = centerDeg * DEG2RAD;
@@ -94,18 +110,23 @@
     try { tex.filterMode = UE.FilterMode.Bilinear; } catch (eF) { }
     var empty = new UE.Color(0, 0, 0, 0);
     var aa = 2.0 / TEX_SIZE;
-    var aaSpan = aa * 1.35;
+    var aaSpan = aa * 1.25;
     for (var iy = 0; iy < TEX_SIZE; iy++) {
       var y = (iy + 0.5) * 2.0 / TEX_SIZE - 1.0;
       for (var ix = 0; ix < TEX_SIZE; ix++) {
         var x = (ix + 0.5) * 2.0 / TEX_SIZE - 1.0;
+        var rad = Math.sqrt(x * x + y * y);
+        if (rad < 0.44 || rad > 1.0) {
+          tex.SetPixel(ix, iy, empty);
+          continue;
+        }
         var d = drawFn(x, y);
-        if (d > 0.22) {
+        if (d > 0.18) {
           tex.SetPixel(ix, iy, empty);
           continue;
         }
         var core = Math.max(0, Math.min(1, (0 - d) / aaSpan + 0.5));
-        var glow = d > 0 ? Math.exp(-d * 22.0) * 0.36 : 0;
+        var glow = d > 0 ? Math.exp(-d * 28.0) * 0.25 : 0;
         var a = Math.min(1, core * 0.96 + glow);
         if (a < 0.008) {
           tex.SetPixel(ix, iy, empty);
@@ -119,25 +140,44 @@
     return tex;
   }
 
-  function innerSdf(x, y) {
-    var a1 = sdArc(x, y, 0.57, 0.056, 132, 54);
-    var a2 = sdArc(x, y, 0.57, 0.056, 312, 54);
-    return a1 < a2 ? a1 : a2;
+  /* Faithful stepped GvG notched caliper frame + two bold rounded-cap inner arcs */
+  function mainSdf(x, y) {
+    var RO = 0.985 * SDF_SCALE;
+    var RI = 0.790 * SDF_SCALE;
+    var HW_INNER = 0.068 * SDF_SCALE;
+    var HW_THIN = 0.020 * SDF_SCALE;
+    var HW_TAB = 0.036 * SDF_SCALE;
+    var d = sdArc(x, y, 0.785 * SDF_SCALE, HW_INNER, 134, 59);
+    var d2 = sdArc(x, y, 0.785 * SDF_SCALE, HW_INNER, 314, 59);
+    if (d2 < d) d = d2;
+
+    var centers = [44.0, 224.0];
+    for (var ci = 0; ci < centers.length; ci++) {
+      var c = centers[ci];
+      var tab = sdArc(x, y, RI, HW_TAB, c, 12.0);
+      if (tab < d) d = tab;
+      for (var si = 0; si < 2; si++) {
+        var sgn = si === 0 ? -1.0 : 1.0;
+        var pa = pt(RI + 0.012 * SDF_SCALE, c + sgn * 13.0);
+        var pb = pt(RO, c + sgn * 22.0);
+        var wall = sdSeg(x, y, pa[0], pa[1], pb[0], pb[1]) - HW_THIN;
+        if (wall < d) d = wall;
+        var w1 = sdArc(x, y, RO, HW_THIN, c + sgn * 37.5, 15.5);
+        if (w1 < d) d = w1;
+        var w2 = sdArc(x, y, RO, HW_THIN, c + sgn * 72.5, 11.5);
+        if (w2 < d) d = w2;
+      }
+    }
+    return d;
   }
 
-  function outerSdf(x, y) {
-    var d = sdArc(x, y, 0.78, 0.022, 165, 42);
-    var d2 = sdArc(x, y, 0.78, 0.022, 345, 42);
-    if (d2 < d) d = d2;
-    var t1 = sdArc(x, y, 0.78, 0.036, 48, 10);
-    if (t1 < d) d = t1;
-    var t2 = sdArc(x, y, 0.78, 0.036, 228, 10);
-    if (t2 < d) d = t2;
-    var m1 = sdArc(x, y, 0.78, 0.020, 92, 16);
-    if (m1 < d) d = m1;
-    var m2 = sdArc(x, y, 0.78, 0.020, 272, 16);
-    if (m2 < d) d = m2;
-    return d;
+  /* Two bold glowing rounded pills riding outside the two U-notches */
+  function pillSdf(x, y) {
+    var RO = 0.985 * SDF_SCALE;
+    var HW = 0.042 * SDF_SCALE;
+    var p1 = sdArc(x, y, RO, HW, 44.0, 11.5);
+    var p2 = sdArc(x, y, RO, HW, 224.0, 11.5);
+    return p1 < p2 ? p1 : p2;
   }
 
   function makeNode(name, parent) {
@@ -159,8 +199,8 @@
       if (!uiRt || IsNull(uiRt)) { try { uiRt = ui.transform; } catch (eT) { } }
       if (!uiRt || IsNull(uiRt)) { oops("no-parent", "ui.CsObj.transform missing"); return false; }
       /* Reuse textures across BattleUI rebuilds */
-      if (!S.texInner || IsNull(S.texInner)) S.texInner = buildLayerTexture(innerSdf);
-      if (!S.texOuter || IsNull(S.texOuter)) S.texOuter = buildLayerTexture(outerSdf);
+      if (!S.texInner || IsNull(S.texInner)) S.texInner = buildLayerTexture(mainSdf);
+      if (!S.texOuter || IsNull(S.texOuter)) S.texOuter = buildLayerTexture(pillSdf);
 
       var rootRt = makeNode("CrossTagTargetReticle", uiRt);
       /* Keep reticle behind HUD buttons / modals so menus always stay readable */
@@ -270,14 +310,13 @@
       var stepSec = S.lastMs > 0 ? Math.min(0.1, Math.max(0, (clk - S.lastMs) / 1000)) : 0.016;
       S.lastMs = clk;
 
-      /* Counter-rotating GvG rings */
-      S.angleIn = (S.angleIn - SPEED_INNER_DEG * stepSec) % 360;
-      S.angleOut = (S.angleOut - SPEED_OUTER_DEG * stepSec) % 360;
+      /* Cohesive clockwise GvG rotation (pills stay locked inside the two U-notches) */
+      S.angleIn = (S.angleIn - SPEED_ROT_DEG * stepSec) % 360;
 
       /* Base scale matches canvas height cleanly */
-      var baseSz = Math.max(110, Math.min(220, BASE_SIZE_1080P * (rh / 1080)));
+      var baseSz = Math.max(118, Math.min(240, BASE_SIZE_1080P * (rh / 1080)));
 
-      /* Snappy lock/switch pop (1.48x -> 1.0x cubic ease-out over 160ms) */
+      /* Snappy lock/switch pop (1.45x -> 1.0x cubic ease-out over 160ms) */
       var snapAge = T.getSnapAge ? T.getSnapAge() : 9999;
       var snapScale = 1;
       var flash = 0;
@@ -285,30 +324,33 @@
         var u = Math.max(0, Math.min(1, snapAge / SNAP_MS));
         var inv = 1 - u;
         var ease = inv * inv * inv;
-        snapScale = 1 + 0.48 * ease;
+        snapScale = 1 + 0.45 * ease;
         flash = ease;
       }
 
-      /* Hold-Tab cancel shrink & fade feedback */
+      /* Hold-E cancel shrink & fade feedback */
       var cancelP = T.getCancelProgress ? T.getCancelProgress() : 0;
       var cancelScale = 1 - 0.28 * cancelP;
       var cancelAlpha = 1 - 0.55 * cancelP;
 
-      /* Subtle alive breathing pulse */
-      var breathe = 1 + 0.025 * Math.sin(clk * 0.006);
+      /* Subtle alive breathing pulse + pulsing outer notch pills (matches both reference frames) */
+      var breathe = 1 + 0.022 * Math.sin(clk * 0.006);
       var finalScale = snapScale * cancelScale * breathe;
+      var pillPulse = 0.52 + 0.48 * (0.5 + 0.5 * Math.sin(clk * 0.0052));
+      var pillScale = 1 + 0.04 * flash;
 
       S.rootRt.sizeDelta = V2(baseSz, baseSz);
       S.rootRt.anchoredPosition = V2(px, py);
       S.rootRt.localScale = V3(finalScale, finalScale, 1);
       S.innerRt.localEulerAngles = V3(0, 0, S.angleIn);
-      S.outerRt.localEulerAngles = V3(0, 0, S.angleOut);
+      S.outerRt.localEulerAngles = V3(0, 0, S.angleIn);
+      S.outerRt.localScale = V3(pillScale, pillScale, 1);
 
       /* Vivid GvG coral-red (#FF4856) with hot white-coral flash peak on lock/cycle */
       var fg = 0.28 + 0.56 * flash;
       var fb = 0.34 + 0.52 * flash;
       S.innerImg.color = new UE.Color(1.0, fg, fb, 0.96 * cancelAlpha);
-      S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.04), Math.min(1, fb + 0.04), 0.90 * cancelAlpha);
+      S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.03), Math.min(1, fb + 0.03), (0.35 + 0.63 * Math.max(pillPulse, flash)) * cancelAlpha);
 
       if (!S.root.activeSelf) {
         S.root.SetActive(true);
