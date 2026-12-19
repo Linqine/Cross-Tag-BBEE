@@ -159,7 +159,46 @@
     return null;
   }
 
-  function isMonsterBoss(a) {
+  var __mcCache = {};
+  var __xlsxMod = null;
+  function getMonsterMeta(baseId) {
+    if (!(baseId > 0)) return null;
+    if (__mcCache[baseId] !== undefined) return __mcCache[baseId];
+    var meta = { skip: false, boss: false, name: "", tag: "" };
+    try {
+      if (!__xlsxMod) {
+        try { __xlsxMod = require("Gen/Xlsx"); } catch (e0) { __xlsxMod = false; }
+      }
+      var MC = (__xlsxMod && __xlsxMod.Xlsx && __xlsxMod.Xlsx.MonsterConfig) || null;
+      var cfg = (MC && typeof MC.Get === "function") ? MC.Get(baseId, 1) : null;
+      if (cfg) {
+        var res = String((cfg.actorResistance !== undefined ? cfg.actorResistance : cfg.ActorResistance) || "");
+        var ext = String((cfg.extParams !== undefined ? cfg.extParams : cfg.ExtParams) || "");
+        var nm = String((cfg.name !== undefined ? cfg.name : cfg.Name) || "");
+        meta.name = nm;
+        meta.tag = ext;
+        var isBoss = /\bBoss\b|\bTaBoss\b/i.test(ext);
+        meta.boss = isBoss;
+        if (!isBoss) {
+          if (/\b(Stuff|Trap|Friend|CantBeHit|Trivial)\b/i.test(ext)) meta.skip = true;
+          else if (/\bTargetIgnore\b/i.test(res)) meta.skip = true;
+        }
+      } else if (baseId >= 900000 && baseId < 1100000) {
+        /* Fallback for breakable room props (stuff_pot*) when table lookup unavailable */
+        meta.skip = true;
+      }
+    } catch (eM) {
+      if (baseId >= 900000 && baseId < 1100000) meta.skip = true;
+    }
+    __mcCache[baseId] = meta;
+    return meta;
+  }
+
+  function isMonsterBoss(a, baseId) {
+    if (baseId > 0) {
+      var meta = getMonsterMeta(baseId);
+      if (meta && meta.boss) return true;
+    }
     try { if (a.IsBoss === true) return true; } catch (e0) { }
     try {
       var mt = a.MonsterType;
@@ -190,6 +229,17 @@
       var at = a.ActionMgr ? a.ActionMgr.CurrentActionType : null;
       if (at === "Dead" || num(at) === 8) return false;
     } catch (e4) { }
+    try {
+      var bid = num(a.BaseID) || 0;
+      if (bid > 0) {
+        var meta = getMonsterMeta(bid);
+        if (meta && meta.skip) return false;
+      }
+    } catch (e5) { }
+    try {
+      var tag = a.ActorSettings && a.ActorSettings.Tag ? String(a.ActorSettings.Tag) : "";
+      if (tag && /\b(Stuff|Trap|Friend|CantBeHit|Trivial)\b/i.test(tag) && !/\bBoss\b/i.test(tag)) return false;
+    } catch (e6) { }
     return true;
   }
 
@@ -234,7 +284,7 @@
       var pos = actorPos(a);
       var onScreen = isPosOnScreen(pos, cam);
       if (onlyVisible && !onScreen) continue;
-      var boss = isMonsterBoss(a);
+      var boss = isMonsterBoss(a, baseId);
       var hp = NaN, maxHp = NaN;
       try {
         if (a.Attr) {

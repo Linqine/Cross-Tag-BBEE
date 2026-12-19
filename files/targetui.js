@@ -140,43 +140,47 @@
     return tex;
   }
 
-  /* Faithful stepped GvG notched caliper frame + two bold rounded-cap inner arcs */
+  /* Exact polar-measured GvG reticle:
+   * - Two bold opposing rounded-cap inner arcs (130° each, centered at 135° / 315°)
+   * - Outer caliper frame: 3 thin arcs per half (26° wing - 18° gap - 60° center - 18° gap - 26° wing)
+   * - Two straight radial U-notches (c ± 15°) with flush recessed inner bar */
   function mainSdf(x, y) {
-    var RO = 0.985 * SDF_SCALE;
-    var RI = 0.790 * SDF_SCALE;
-    var HW_INNER = 0.068 * SDF_SCALE;
-    var HW_THIN = 0.020 * SDF_SCALE;
-    var HW_TAB = 0.036 * SDF_SCALE;
-    var d = sdArc(x, y, 0.785 * SDF_SCALE, HW_INNER, 134, 59);
-    var d2 = sdArc(x, y, 0.785 * SDF_SCALE, HW_INNER, 314, 59);
+    var RO = 0.990 * SDF_SCALE;
+    var RI = 0.800 * SDF_SCALE;
+    var HW_INNER = 0.070 * SDF_SCALE;
+    var HW_THIN = 0.018 * SDF_SCALE;
+    var HW_TAB = 0.044 * SDF_SCALE;
+    var d = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 135.0, 65.0);
+    var d2 = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 315.0, 65.0);
     if (d2 < d) d = d2;
 
-    var centers = [44.0, 224.0];
+    var centers = [45.0, 225.0];
     for (var ci = 0; ci < centers.length; ci++) {
       var c = centers[ci];
-      var tab = sdArc(x, y, RI, HW_TAB, c, 12.0);
+      var tab = sdArc(x, y, RI, HW_TAB, c, 15.0);
       if (tab < d) d = tab;
       for (var si = 0; si < 2; si++) {
         var sgn = si === 0 ? -1.0 : 1.0;
-        var pa = pt(RI + 0.012 * SDF_SCALE, c + sgn * 13.0);
-        var pb = pt(RO, c + sgn * 22.0);
+        var wallAng = c + sgn * 15.0;
+        var pa = pt(RI, wallAng);
+        var pb = pt(RO, wallAng);
         var wall = sdSeg(x, y, pa[0], pa[1], pb[0], pb[1]) - HW_THIN;
         if (wall < d) d = wall;
-        var w1 = sdArc(x, y, RO, HW_THIN, c + sgn * 37.5, 15.5);
-        if (w1 < d) d = w1;
-        var w2 = sdArc(x, y, RO, HW_THIN, c + sgn * 72.5, 11.5);
-        if (w2 < d) d = w2;
+        var wing = sdArc(x, y, RO, HW_THIN, c + sgn * 28.0, 13.0);
+        if (wing < d) d = wing;
       }
+      var mid = sdArc(x, y, RO, HW_THIN, c + 90.0, 30.0);
+      if (mid < d) d = mid;
     }
     return d;
   }
 
-  /* Two bold glowing rounded pills riding outside the two U-notches */
+  /* Two bold glowing rounded pills centered inside the two ±15° U-notches */
   function pillSdf(x, y) {
-    var RO = 0.985 * SDF_SCALE;
-    var HW = 0.042 * SDF_SCALE;
-    var p1 = sdArc(x, y, RO, HW, 44.0, 11.5);
-    var p2 = sdArc(x, y, RO, HW, 224.0, 11.5);
+    var RO = 0.990 * SDF_SCALE;
+    var HW = 0.044 * SDF_SCALE;
+    var p1 = sdArc(x, y, RO, HW, 45.0, 7.5);
+    var p2 = sdArc(x, y, RO, HW, 225.0, 7.5);
     return p1 < p2 ? p1 : p2;
   }
 
