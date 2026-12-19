@@ -597,18 +597,54 @@
   };
 
   function stepLingerOpt(L, a, m) {
-    if (!L || !a || L.kind !== "attack" || !isOptModeEnabled()) {
+    if (!L || !a || L.kind !== "attack") {
       if (L) releaseAllOptInputs(L, a);
-      return;
-    }
-    var hid = heroIdOf(a, m);
-    if (!(hid > 0) || hid === 101101) { /* Hakumen 101101 intentionally excluded */
-      releaseAllOptInputs(L, a);
       return;
     }
     var st = optActionState(L, a);
     var act = st.name;
     var el = st.elapsed;
+
+    /* Manual hard-mark integration (branch: feat/lock-on). Never touches active player B. */
+    var TGT = G.__lsTarget;
+    if (TGT && typeof TGT.hasMark === "function" && TGT.hasMark() && typeof TGT.getPos === "function") {
+      try {
+        var tPos = TGT.getPos();
+        var aPos = actorWorldPos(a);
+        if (tPos && aPos && Math.abs(tPos.x - aPos.x) > 0.6 && el < 0.12 && L._lastFaceKey !== st.key) {
+          L._lastFaceKey = st.key;
+          var wantDir = (tPos.x > aPos.x) ? 1 : -1;
+          if (num(a.Dir) !== wantDir) {
+            a.Dir = wantDir;
+            logOptOnce(L, "face:" + st.key, "linger face target dir=" + wantDir + " act=" + act);
+          }
+        }
+      } catch (eFace) { }
+    }
+
+    if (!isOptModeEnabled()) {
+      releaseAllOptInputs(L, a);
+      return;
+    }
+    /* Stop-loss: stop burning SP/MP when the room is cleared or the marked target died during this linger */
+    if (TGT && typeof TGT.hasAnyAliveMonster === "function") {
+      try {
+        var markDead = (typeof TGT.wasRecentlyKilledMark === "function") &&
+          TGT.wasRecentlyKilledMark(1500) &&
+          TGT.state && TGT.state.lastClearMs >= (L.startMs || 0);
+        if (markDead || !TGT.hasAnyAliveMonster()) {
+          releaseAllOptInputs(L, a);
+          logOptOnce(L, "tgtStop", "linger opt stop-loss reason=" + (markDead ? "mark-dead" : "room-clear"));
+          return;
+        }
+      } catch (eSl) { }
+    }
+
+    var hid = heroIdOf(a, m);
+    if (!(hid > 0) || hid === 101101) { /* Hakumen 101101 intentionally excluded */
+      releaseAllOptInputs(L, a);
+      return;
+    }
     var mp = actorMp(a, 2);
     var sp = actorMp(a, 3);
     var desiredHold = null; // { cmd, dx, dy }
