@@ -48,6 +48,16 @@
   var CFG_PATH = resolveCfgPath();
   var LOGP = resolveLogPath();
   var DEFAULT_CUSTOM_KEYS = ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"];
+  var DEFAULT_LOCK_KEY = "E";
+  var LOCK_OPACITY_VALUES = ["100", "80", "60", "40", "20", "0"];
+  function normalizeLockOpacity(v) {
+    var s = String(v === undefined || v === null ? "100" : v).trim();
+    return LOCK_OPACITY_VALUES.indexOf(s) >= 0 ? s : "100";
+  }
+  function normalizeLockKey(v) {
+    var s = (v != null) ? String(v).trim() : "";
+    return s || DEFAULT_LOCK_KEY;
+  }
   var LEGACY_SCHEME_KEYS = {
     alt1234: ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"],
     num14: ["Keypad1", "Keypad2", "Keypad3", "Keypad4"],
@@ -119,8 +129,17 @@
         quickSell: (String(o.quickSell) === "on") ? "on" : "off",
         skipHold: (String(o.skipHold) === "on") ? "on" : "off",
         jointMult: normalizeJointMult(o.jointMult),
-        squadHud: (String(o.squadHud) === "off") ? "off" : "on"
+        squadHud: (String(o.squadHud) === "off") ? "off" : "on",
+        lockOpacity: normalizeLockOpacity(o.lockOpacity),
+        lockKey: normalizeLockKey(o.lockKey)
       };
+    } else {
+      /* Hydrate new lock-on options if squad.js created the shared cache first */
+      if (cache.lockOpacity === undefined || cache.lockKey === undefined) {
+        var o2 = readCfgObj() || {};
+        if (cache.lockOpacity === undefined) cache.lockOpacity = normalizeLockOpacity(o2.lockOpacity);
+        if (cache.lockKey === undefined) cache.lockKey = normalizeLockKey(o2.lockKey);
+      }
     }
     return cache;
   }
@@ -165,6 +184,14 @@
       var skh = (val === "on" || val === true || val === "1") ? "on" : "off";
       cache.skipHold = skh;
       cur.skipHold = skh;
+    } else if (key === "lockOpacity") {
+      var lo = normalizeLockOpacity(val);
+      cache.lockOpacity = lo;
+      cur.lockOpacity = lo;
+    } else if (key === "lockKey") {
+      var lk = normalizeLockKey(val);
+      cache.lockKey = lk;
+      cur.lockKey = lk;
     } else {
       cache[key] = String(val);
       cur[key] = String(val);
@@ -289,6 +316,11 @@
         skipHoldName: "\u8df3\u8fc7\u5176\u4ed6\u957f\u6309",
         skipHoldLabels: ["\u5173\u95ed\uff08\u9ed8\u8ba4\uff09", "\u5f00\u542f"],
         skipHoldHint: "\u5f00\u542f\u540e\uff0c\u5728\u5404\u4e2a\u6a21\u5f0f\u4e2d\u9009\u5b8c\u89d2\u8272/\u6570\u636e\u4f53\u540e\u7684\u786e\u8ba4\u51fa\u51fb\u7b49\u957f\u6309\u6309\u94ae\u5747\u7f29\u77ed\u4e3a\u6781\u77ed\u957f\u6309\u5373\u53ef\u89e6\u53d1\uff08\u4e0d\u542b\u5220\u9664\u4e0e\u89e3\u9501\uff09\uff0c\u7acb\u5373\u751f\u6548\u3002",
+        lockOpacityName: "\u9501\u5b9a\u6807\u8bb0\u53ef\u89c1\u5ea6",
+        lockOpacityLabels: ["100%\uff08\u9ed8\u8ba4\uff09", "80%", "60%", "40%", "20%", "\u9690\u85cf (0%)"],
+        lockOpacityHint: "\u8c03\u6574\u624b\u52a8\u9501\u5b9a\u51c6\u661f\u7684\u4e0d\u900f\u660e\u5ea6\uff0c\u9009 0% \u53ef\u4fdd\u7559\u9501\u5b9a\u903b\u8f91\u4f46\u9690\u85cf\u6807\u8bb0\uff0c\u7acb\u5373\u751f\u6548\u3002",
+        lockKeyName: "\u9501\u5b9a\u6807\u8bb0\u952e",
+        lockKeyHint: "\u77ed\u6309\u9501\u5b9a / \u5207\u6362\u4e0b\u4e00\u4e2a\u53ef\u89c1\u654c\u4eba\uff0c\u957f\u6309\u53d6\u6d88\u9501\u5b9a\u3002\u70b9\u51fb\u53f3\u4fa7\u6309\u952e\u6846\u540e\u6309\u4e0b\u65b0\u6309\u952e\uff0c\u6309 Esc \u53d6\u6d88\u3002",
         keyPrefix: "\u8054\u5408\u5207\u4eba\u952e ",
         keyHint: "\u70b9\u51fb\u53f3\u4fa7\u6309\u952e\u6846\u540e\u6309\u4e0b\u65b0\u6309\u952e\uff08\u652f\u6301 Alt / Ctrl / Shift \u7ec4\u5408\u952e\u4e0e\u9f20\u6807\u4fa7\u952e\uff09\uff0c\u6309 Esc \u53d6\u6d88\u3002",
         keyListening: "\u8bf7\u6309\u952e... (Esc\u53d6\u6d88)",
@@ -318,6 +350,11 @@
         skipHoldName: "\u8df3\u904e\u5176\u4ed6\u9577\u6309",
         skipHoldLabels: ["\u95dc\u9589\uff08\u9810\u8a2d\uff09", "\u958b\u555f"],
         skipHoldHint: "\u958b\u555f\u5f8c\uff0c\u5728\u5404\u500b\u6a21\u5f0f\u4e2d\u9078\u5b8c\u89d2\u8272/\u6578\u64da\u9ad4\u5f8c\u7684\u78ba\u8a8d\u51fa\u64ca\u7b49\u9577\u6309\u6309\u9215\u5747\u7e2e\u77ed\u70ba\u6975\u77ed\u9577\u6309\u5373\u53ef\u89f8\u767c\uff08\u4e0d\u542b\u522a\u9664\u8207\u89e3\u9396\uff09\uff0c\u7acb\u5373\u751f\u6548\u3002",
+        lockOpacityName: "\u9396\u5b9a\u6a19\u8a18\u53ef\u898b\u5ea6",
+        lockOpacityLabels: ["100%\uff08\u9810\u8a2d\uff09", "80%", "60%", "40%", "20%", "\u96b1\u85cf (0%)"],
+        lockOpacityHint: "\u8abf\u6574\u624b\u52d5\u9396\u5b9a\u6e96\u661f\u7684\u4e0d\u900f\u660e\u5ea6\uff0c\u9078 0% \u53ef\u4fdd\u7559\u9396\u5b9a\u908f\u8f2f\u4f46\u96b1\u85cf\u6a19\u8a18\uff0c\u7acb\u5373\u751f\u6548\u3002",
+        lockKeyName: "\u9396\u5b9a\u6a19\u8a18\u9375",
+        lockKeyHint: "\u77ed\u6309\u9396\u5b9a / \u5207\u63db\u4e0b\u4e00\u500b\u53ef\u898b\u6575\u4eba\uff0c\u9577\u6309\u53d6\u6d88\u9396\u5b9a\u3002\u9ede\u64ca\u53f3\u5074\u6309\u9375\u6846\u5f8c\u6309\u4e0b\u65b0\u6309\u9375\uff0c\u6309 Esc \u53d6\u6d88\u3002",
         keyPrefix: "\u806f\u5408\u5207\u4eba\u9375 ",
         keyHint: "\u9ede\u64ca\u53f3\u5074\u6309\u9375\u6846\u5f8c\u6309\u4e0b\u65b0\u6309\u9375\uff08\u652f\u63f4 Alt / Ctrl / Shift \u7d44\u5408\u9375\u8207\u6ed1\u9f20\u5074\u9375\uff09\uff0c\u6309 Esc \u53d6\u6d88\u3002",
         keyListening: "\u8acb\u6309\u9375... (Esc\u53d6\u6d88)",
@@ -347,6 +384,11 @@
         skipHoldName: "\u305d\u306e\u4ed6\u9577\u62bc\u3057\u3092\u7701\u7565",
         skipHoldLabels: ["\u30aa\u30d5\uff08\u65e2\u5b9a\uff09", "\u30aa\u30f3"],
         skipHoldHint: "\u6709\u52b9\u6642\u3001\u5404\u30e2\u30fc\u30c9\u3067\u30ad\u30e3\u30e9\u30fb\u30d7\u30ed\u30c8\u30bf\u30a4\u30d7\u9078\u629e\u5f8c\u306e\u51fa\u6483\u78ba\u5b9a\u306a\u3069\u306e\u9577\u62bc\u3057\u6642\u9593\u3092\u6975\u77ed\u306b\u77ed\u7e2e\u3057\u307e\u3059\uff08\u524a\u9664\u30fb\u89e3\u653e\u3092\u9664\u304f\u3001\u5373\u6642\u53cd\u6620\uff09\u3002",
+        lockOpacityName: "\u30ed\u30c3\u30af\u30de\u30fc\u30ab\u30fc\u900f\u660e\u5ea6",
+        lockOpacityLabels: ["100% (\u65e2\u5b9a)", "80%", "60%", "40%", "20%", "\u975e\u8868\u793a (0%)"],
+        lockOpacityHint: "\u624b\u52d5\u30ed\u30c3\u30af\u30aa\u30f3\u30de\u30fc\u30ab\u30fc\u306e\u4e0d\u900f\u660e\u5ea6\u3092\u8abf\u6574\u3057\u307e\u3059\u30020% \u3067\u30ed\u30c3\u30af\u306f\u7dad\u6301\u3057\u305f\u307e\u307e\u975e\u8868\u793a\u3002",
+        lockKeyName: "\u30ed\u30c3\u30af\u30aa\u30f3\u30ad\u30fc",
+        lockKeyHint: "\u77ed\u62bc\u3057\u3067\u30ed\u30c3\u30af / \u5207\u308a\u66ff\u3048\u3001\u9577\u62bc\u3057\u3067\u89e3\u9664\u3002\u30ad\u30fc\u67a0\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u65b0\u3057\u3044\u30ad\u30fc\u3092\u5165\u529b\uff08Esc\u3067\u30ad\u30e3\u30f3\u30bb\u30eb\uff09\u3002",
         keyPrefix: "\u30bf\u30c3\u30b0\u4ea4\u4ee3\u30ad\u30fc ",
         keyHint: "\u53f3\u5074\u306e\u30ad\u30fc\u67a0\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u65b0\u3057\u3044\u30ad\u30fc\uff08Alt/Ctrl/Shift\u7d44\u5408\u305b\u30fb\u30de\u30a6\u30b9\u30b5\u30a4\u30c9\u53ef\uff09\u3092\u5165\u529b\u3002Esc\u3067\u30ad\u30e3\u30f3\u30bb\u30eb\u3002",
         keyListening: "\u30ad\u30fc\u5165\u529b... (Esc)",
@@ -376,6 +418,11 @@
         skipHoldName: "\uae30\ud0c0 \uae38\uac8c \ub204\ub974\uae30 \uac74\ub108\ub6f0\uae30",
         skipHoldLabels: ["\ub044\uae30 (\uae30\ubcf8)", "\ucf1c\uae30"],
         skipHoldHint: "\ucf1c\uba74 \uac01 \ubaa8\ub4dc\uc5d0\uc11c \uce90\ub9ad\ud130/\ud504\ub85c\ud1a0\ud0c0\uc785 \uc120\ud0dd \ud6c4 \ucd9c\uaca9 \ud655\uc815 \ub4f1\uc758 \uae38\uac8c \ub204\ub974\uae30 \uc2dc\uac04\uc744 \ub9e4\uc6b0 \uc9e7\uac8c \ub2e8\ucd95\ud569\ub2c8\ub2e4(\uc0ad\uc81c/\ud574\uc81c \uc81c\uc678, \uc989\uc2dc \uc801\uc6a9).",
+        lockOpacityName: "\ub85d\uc628 \ub9c8\ucee4 \ud22c\uba85\ub3c4",
+        lockOpacityLabels: ["100% (\uae30\ubcf8)", "80%", "60%", "40%", "20%", "\uc228\uae40 (0%)"],
+        lockOpacityHint: "\uc218\ub3d9 \ub85d\uc628 \ub9c8\ucee4\uc758 \ubd88\ud22c\uba85\ub3c4\ub97c \uc870\uc815\ud569\ub2c8\ub2e4. 0% \uc120\ud0dd \uc2dc \ub85d\uc628 \uae30\ub2a5\uc740 \uc720\uc9c0\ud558\uace0 \ub9c8\ucee4\ub9cc \uc228\uae41\ub2c8\ub2e4.",
+        lockKeyName: "\ub85d\uc628 \ub9c8\ucee4 \ud0a4",
+        lockKeyHint: "\uc9e7\uac8c \ub20c\ub7ec \ub85d\uc628 / \ub2e4\uc74c \uc801\uc73c\ub85c \uc804\ud658, \uae38\uac8c \ub20c\ub7ec \ud574\uc81c. \ud0a4 \uce78\uc744 \ud074\ub9ad\ud574 \uc0c8 \ud0a4 \uc785\ub825 (Esc \ucde8\uc18c).",
         keyPrefix: "\ud0dc\uadf8 \uad50\ub300 \ud0a4 ",
         keyHint: "\uc624\ub978\ucabd \ud0a4 \uce78\uc744 \ud074\ub9ad\ud55c \ub4a4 \uc0c8 \ud0a4(Alt/Ctrl/Shift \uc870\ud569 \ubc0f \ub9c8\uc6b0\uc2a4 \uce21\uba74 \ubc84\ud2bc \uac00\ub2a5)\ub97c \ub204\ub974\uc138\uc694. Esc\ub85c \ucde8\uc18c.",
         keyListening: "\ud0a4 \uc785\ub825... (Esc)",
@@ -404,6 +451,11 @@
       skipHoldName: "Skip Other Hold Prompts",
       skipHoldLabels: ["Off (Default)", "On"],
       skipHoldHint: "When enabled, hold-to-confirm deploy buttons after selecting characters/Evotypes across modes require only a tiny brief hold instead of a full hold (excludes delete/unlock). Takes effect immediately.",
+      lockOpacityName: "Lock-On Marker Opacity",
+      lockOpacityLabels: ["100% (Default)", "80%", "60%", "40%", "20%", "Hidden (0%)"],
+      lockOpacityHint: "Adjusts the opacity of the manual lock-on reticle. Choose 0% to keep locking active while hiding the visual marker. Takes effect immediately.",
+      lockKeyName: "Lock-On Key",
+      lockKeyHint: "Short press to lock / cycle visible enemies, hold to unlock. Click the key cell and press a new key or combo (Esc to cancel).",
       keyPrefix: "Tag Key ",
       keyHint: "Click the key cell and press a new key or Alt/Ctrl/Shift combo (or mouse side button). Press Esc to cancel.",
       keyListening: "Press key... (Esc)",
@@ -963,6 +1015,7 @@
     addSwitcherRow("optMode", meta.optName, ["off", "on"], meta.optLabels, meta.optHint, false);
     addSwitcherRow("quickSell", meta.quickSellName, ["off", "on"], meta.quickSellLabels, meta.quickSellHint, false);
     addSwitcherRow("skipHold", meta.skipHoldName, ["off", "on"], meta.skipHoldLabels, meta.skipHoldHint, false);
+    addSwitcherRow("lockOpacity", meta.lockOpacityName, LOCK_OPACITY_VALUES, meta.lockOpacityLabels, meta.lockOpacityHint, false);
 
     // 3) 4 Custom Switch Key rows — using official DashSettings strip + Controller1 ButtonElement1 cell
     for (var sIdx = 0; sIdx < 4; sIdx++) {
@@ -1008,6 +1061,46 @@
       })(sIdx);
     }
 
+    // 3b) Lock-On Key row (slotIdx = 4)
+    (function buildLockKeyRow() {
+      var row = UE.Object.Instantiate(tplSwitch.gameObject, content, false).transform;
+      row.name = "CT_key_lock";
+      row.gameObject.SetActive(true);
+      setText(row.Find("Name"), meta.lockKeyName);
+      var rowSel = row.Find("Select");
+      setActiveSafe(rowSel, false);
+      var swT = null;
+      for (var k = 0; k < row.childCount; k++) {
+        var kc = row.GetChild(k);
+        if (kc && swType && kc.GetComponent(swType)) { swT = kc; break; }
+      }
+      var curLk = normalizeLockKey(getOpt("lockKey"));
+      var built = buildKeyCellInRow(
+        row,
+        swT,
+        remapBtnTpl,
+        formatKeyLabel(curLk),
+        function () {
+          if (state.listeningSlot === 4) {
+            state.stopListening(false);
+            return;
+          }
+          state.listeningSlot = 4;
+          state.listenDelay = 2;
+          state.restoreInputDelay = 0;
+          state.setInputLock(true);
+          showDetail(meta.lockKeyName, meta.lockKeyHint);
+          if (state.refreshKeyLabels) state.refreshKeyLabels();
+        },
+        function () { showDetail(meta.lockKeyName, meta.lockKeyHint); setActiveSafe(rowSel, true); scrollRowIntoView(row); },
+        function () { setActiveSafe(rowSel, false); },
+        UI
+      );
+      normalizeRowSize(row.gameObject);
+      registerNavRow(built && built.btn, row);
+      state.keyRows.push(built);
+    })();
+
     // 4) Reset Defaults row
     (function buildResetRow() {
       var row = UE.Object.Instantiate(tplSwitch.gameObject, content, false).transform;
@@ -1034,6 +1127,8 @@
           setOpt("optMode", "off");
           setOpt("quickSell", "off");
           setOpt("skipHold", "off");
+          setOpt("lockOpacity", "100");
+          setOpt("lockKey", DEFAULT_LOCK_KEY);
           setOpt("customKeys", DEFAULT_CUSTOM_KEYS.slice());
           setOpt("squadKeys", "alt1234");
           if (state.syncAll) state.syncAll();
@@ -1067,11 +1162,13 @@
 
     state.refreshKeyLabels = function () {
       var keysArr = getOpt("customKeys") || DEFAULT_CUSTOM_KEYS;
+      var lockKeyStr = normalizeLockKey(getOpt("lockKey"));
       for (var j = 0; j < state.keyRows.length; j++) {
         var kr = state.keyRows[j];
         if (!kr) continue;
         var listening = (state.listeningSlot === j);
-        setText(kr.labelTr, listening ? meta.keyListening : formatKeyLabel(keysArr[j]));
+        var labelVal = (j === 4) ? lockKeyStr : keysArr[j];
+        setText(kr.labelTr, listening ? meta.keyListening : formatKeyLabel(labelVal));
         try {
           if (aliveObj(kr.img)) {
             kr.img.color = listening ? kr.listenColor : kr.normalColor;
@@ -1165,8 +1262,13 @@
         if (shiftHeld) parts.push("Shift");
         parts.push(kn);
         var newCombo = parts.join("+");
-        var keysArr = normalizeCustomKeys(getOpt("customKeys"), getOpt("squadKeys"));
         var slot = st.listeningSlot;
+        if (slot === 4) {
+          setOpt("lockKey", newCombo);
+          st.stopListening(false);
+          return;
+        }
+        var keysArr = normalizeCustomKeys(getOpt("customKeys"), getOpt("squadKeys"));
         var prevCombo = keysArr[slot];
         for (var j = 0; j < 4; j++) {
           if (j !== slot && keysArr[j] === newCombo) {

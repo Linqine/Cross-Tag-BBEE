@@ -27,6 +27,45 @@
     try { var pd = CS.UnityEngine.Application.persistentDataPath; if (pd) return String(pd).replace(/\\/g, "/").replace(/\/+$/, "") + "/local_squad.log"; } catch (e1) { }
     return "@ROOT@/local_only/squad.log";
   })();
+  var CFG_PATH = (function () {
+    try { var r = "@ROOT@"; if (r && r.indexOf("@ROOT") !== 0) return r.replace(/\\/g, "/").replace(/\/+$/, "") + "/local_only/squad_select.json"; } catch (e0) { }
+    try { var pd = CS.UnityEngine.Application.persistentDataPath; if (pd) return String(pd).replace(/\\/g, "/").replace(/\/+$/, "") + "/local_squad_select.json"; } catch (e1) { }
+    return "@ROOT@/local_only/squad_select.json";
+  })();
+  var __cfgHydrated = 0;
+  function readLockKeySpec() {
+    var raw = "";
+    try {
+      var cache = G.__lsSquadOptsCache;
+      if (cache && cache.lockKey !== undefined && String(cache.lockKey).trim()) {
+        raw = String(cache.lockKey).trim();
+      } else if (!__cfgHydrated) {
+        __cfgHydrated = 1;
+        var IO = CS && CS.System && CS.System.IO;
+        if (IO && IO.File && IO.File.Exists && IO.File.Exists(CFG_PATH)) {
+          var o = JSON.parse(String(IO.File.ReadAllText(CFG_PATH) || "{}"));
+          if (o && o.lockKey !== undefined && String(o.lockKey).trim()) {
+            raw = String(o.lockKey).trim();
+            if (!G.__lsSquadOptsCache) G.__lsSquadOptsCache = {};
+            G.__lsSquadOptsCache.lockKey = raw;
+          }
+        }
+      }
+    } catch (eK) { }
+    if (!raw) raw = "E";
+    var parts = raw.split("+");
+    var spec = { alt: false, ctrl: false, shift: false, keyName: "", raw: raw };
+    for (var i = 0; i < parts.length; i++) {
+      var tk = String(parts[i] || "").trim();
+      if (!tk) continue;
+      if (tk === "Alt") spec.alt = true;
+      else if (tk === "Ctrl") spec.ctrl = true;
+      else if (tk === "Shift") spec.shift = true;
+      else spec.keyName = tk;
+    }
+    if (!spec.keyName) { spec.keyName = "E"; spec.raw = "E"; }
+    return spec;
+  }
   function log(m) {
     try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " [target] " + m + "\n"); } catch (e) { }
   }
@@ -42,6 +81,7 @@
     tabDown: false,
     tabDownMs: 0,
     tabCancelFired: false,
+    lastKeyRaw: "",
     lastClearReason: "",
     lastClearMs: 0,
     tickFrame: -1,
@@ -418,10 +458,25 @@
   function pollLockKey(battle) {
     var I = null, K = null;
     try { I = CS.UnityEngine.Input; K = CS.UnityEngine.KeyCode; } catch (e0) { return; }
-    if (!I || !K || K.E === undefined) return;
+    if (!I || !K) return;
 
-    var downNow = false;
-    try { downNow = !!I.GetKey(K.E); } catch (e1) { downNow = false; }
+    var spec = readLockKeySpec();
+    if (T.lastKeyRaw && T.lastKeyRaw !== spec.raw) {
+      T.tabDown = false;
+      T.tabCancelFired = false;
+    }
+    T.lastKeyRaw = spec.raw;
+
+    var kc = K[spec.keyName];
+    if (kc === undefined) return;
+    var altHeld = !!(K.LeftAlt !== undefined && I.GetKey(K.LeftAlt)) || !!(K.RightAlt !== undefined && I.GetKey(K.RightAlt));
+    var ctrlHeld = !!(K.LeftControl !== undefined && I.GetKey(K.LeftControl)) || !!(K.RightControl !== undefined && I.GetKey(K.RightControl));
+    var shiftHeld = !!(K.LeftShift !== undefined && I.GetKey(K.LeftShift)) || !!(K.RightShift !== undefined && I.GetKey(K.RightShift));
+    var modOk = (!!spec.alt === altHeld && !!spec.ctrl === ctrlHeld && !!spec.shift === shiftHeld);
+
+    var keyHeld = false;
+    try { keyHeld = !!I.GetKey(kc); } catch (e1) { keyHeld = false; }
+    var downNow = T.tabDown ? keyHeld : (keyHeld && modOk);
     var clk = nowMs();
 
     if (downNow && !T.tabDown) {

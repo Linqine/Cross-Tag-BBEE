@@ -36,6 +36,35 @@
     try { var pd = CS && CS.UnityEngine && CS.UnityEngine.Application && CS.UnityEngine.Application.persistentDataPath; if (pd) return String(pd).replace(/\\/g, "/").replace(/\/+$/, "") + "/local_squadui.log"; } catch (e1) { }
     return "@ROOT@/local_only/squadui.log";
   })();
+  var CFG_PATH = (function () {
+    try { var r = "@ROOT@"; if (r && r.indexOf("@ROOT") !== 0) return r.replace(/\\/g, "/").replace(/\/+$/, "") + "/local_only/squad_select.json"; } catch (e0) { }
+    try { var pd = CS && CS.UnityEngine && CS.UnityEngine.Application && CS.UnityEngine.Application.persistentDataPath; if (pd) return String(pd).replace(/\\/g, "/").replace(/\/+$/, "") + "/local_squad_select.json"; } catch (e1) { }
+    return "@ROOT@/local_only/squad_select.json";
+  })();
+  var __cfgHydrated = 0;
+  function readLockOpacity() {
+    try {
+      var cache = G.__lsSquadOptsCache;
+      if (cache && cache.lockOpacity !== undefined) {
+        var nv = Number(cache.lockOpacity);
+        if (isFinite(nv)) return Math.max(0, Math.min(1, nv / 100));
+      }
+      if (!__cfgHydrated) {
+        __cfgHydrated = 1;
+        var IO = CS && CS.System && CS.System.IO;
+        if (IO && IO.File && IO.File.Exists && IO.File.Exists(CFG_PATH)) {
+          var o = JSON.parse(String(IO.File.ReadAllText(CFG_PATH) || "{}"));
+          if (o && o.lockOpacity !== undefined) {
+            if (!G.__lsSquadOptsCache) G.__lsSquadOptsCache = {};
+            G.__lsSquadOptsCache.lockOpacity = String(o.lockOpacity);
+            var nv2 = Number(o.lockOpacity);
+            if (isFinite(nv2)) return Math.max(0, Math.min(1, nv2 / 100));
+          }
+        }
+      }
+    } catch (eOp) { }
+    return 1.0;
+  }
   function log(m) {
     try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " [targetui] " + m + "\n"); } catch (e) { }
   }
@@ -140,35 +169,41 @@
     return tex;
   }
 
-  /* Exact polar-measured GvG reticle:
-   * - Two bold opposing rounded-cap inner arcs (130° each, centered at 135° / 315°)
-   * - Outer caliper frame: 3 thin arcs per half (26° wing - 18° gap - 60° center - 18° gap - 26° wing)
-   * - Two straight radial U-notches (c ± 15°) with flush recessed inner bar */
+  function smin(a, b, k) {
+    if (k <= 0) return a < b ? a : b;
+    var h = (k - Math.abs(a - b)) / k;
+    if (h < 0) h = 0;
+    return (a < b ? a : b) - h * h * k * 0.25;
+  }
+
+  /* Smooth-filleted polar-measured GvG reticle (v6):
+   * - Two bold opposing rounded-cap inner arcs (128° each, centered at 135° / 315°)
+   * - Outer caliper frame: 3 thin arcs per half (25° wing - 18.5° gap - 60° center - 18.5° gap - 25° wing)
+   * - U-notches (c ± 15° -> 16.5° slight bevel) blended with SDF smin fillets so corners flow smoothly */
   function mainSdf(x, y) {
     var RO = 0.990 * SDF_SCALE;
-    var RI = 0.800 * SDF_SCALE;
+    var RI = 0.805 * SDF_SCALE;
     var HW_INNER = 0.070 * SDF_SCALE;
-    var HW_THIN = 0.018 * SDF_SCALE;
-    var HW_TAB = 0.044 * SDF_SCALE;
-    var d = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 135.0, 65.0);
-    var d2 = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 315.0, 65.0);
+    var HW_THIN = 0.019 * SDF_SCALE;
+    var HW_TAB = 0.030 * SDF_SCALE;
+    var d = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 135.0, 64.0);
+    var d2 = sdArc(x, y, 0.790 * SDF_SCALE, HW_INNER, 315.0, 64.0);
     if (d2 < d) d = d2;
 
     var centers = [45.0, 225.0];
     for (var ci = 0; ci < centers.length; ci++) {
       var c = centers[ci];
-      var tab = sdArc(x, y, RI, HW_TAB, c, 15.0);
-      if (tab < d) d = tab;
+      var dn = sdArc(x, y, RI, HW_TAB, c, 15.0);
       for (var si = 0; si < 2; si++) {
         var sgn = si === 0 ? -1.0 : 1.0;
-        var wallAng = c + sgn * 15.0;
-        var pa = pt(RI, wallAng);
-        var pb = pt(RO, wallAng);
+        var pa = pt(RI, c + sgn * 15.0);
+        var pb = pt(RO, c + sgn * 16.5);
         var wall = sdSeg(x, y, pa[0], pa[1], pb[0], pb[1]) - HW_THIN;
-        if (wall < d) d = wall;
-        var wing = sdArc(x, y, RO, HW_THIN, c + sgn * 28.0, 13.0);
-        if (wing < d) d = wing;
+        var wing = sdArc(x, y, RO, HW_THIN, c + sgn * 29.0, 12.5);
+        dn = smin(dn, wall, 0.022 * SDF_SCALE);
+        dn = smin(dn, wing, 0.016 * SDF_SCALE);
       }
+      if (dn < d) d = dn;
       var mid = sdArc(x, y, RO, HW_THIN, c + 90.0, 30.0);
       if (mid < d) d = mid;
     }
@@ -178,7 +213,7 @@
   /* Two bold glowing rounded pills centered inside the two ±15° U-notches */
   function pillSdf(x, y) {
     var RO = 0.990 * SDF_SCALE;
-    var HW = 0.044 * SDF_SCALE;
+    var HW = 0.043 * SDF_SCALE;
     var p1 = sdArc(x, y, RO, HW, 45.0, 7.5);
     var p2 = sdArc(x, y, RO, HW, 225.0, 7.5);
     return p1 < p2 ? p1 : p2;
@@ -282,6 +317,12 @@
         S.lastMs = nowMs();
         return;
       }
+      var opacityMul = readLockOpacity();
+      if (opacityMul <= 0.001) {
+        if (S.root && !IsNull(S.root) && S.root.activeSelf) S.root.SetActive(false);
+        S.lastMs = nowMs();
+        return;
+      }
       if (!ensureReticle(ui)) return;
 
       var pos = T.getPos();
@@ -353,8 +394,9 @@
       /* Vivid GvG coral-red (#FF4856) with hot white-coral flash peak on lock/cycle */
       var fg = 0.28 + 0.56 * flash;
       var fb = 0.34 + 0.52 * flash;
-      S.innerImg.color = new UE.Color(1.0, fg, fb, 0.96 * cancelAlpha);
-      S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.03), Math.min(1, fb + 0.03), (0.35 + 0.63 * Math.max(pillPulse, flash)) * cancelAlpha);
+      var alphaMul = cancelAlpha * opacityMul;
+      S.innerImg.color = new UE.Color(1.0, fg, fb, 0.96 * alphaMul);
+      S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.03), Math.min(1, fb + 0.03), (0.35 + 0.63 * Math.max(pillPulse, flash)) * alphaMul);
 
       if (!S.root.activeSelf) {
         S.root.SetActive(true);
