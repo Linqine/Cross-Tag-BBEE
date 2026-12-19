@@ -1059,23 +1059,47 @@
   }
 
   /* --------------------------------------------------- behind dash-in */
-  function computeSafeBehindPos(bActor, ax, ay, dir, wantDist) {
+  function resolveSolidLayerMask() {
+    try {
+      var AD = CS && CS.GamePlay && CS.GamePlay.ActorDefine;
+      var CF = CS && CS.GamePlay && CS.GamePlay.CollisionFilter;
+      if (AD && typeof AD.CollisionFilterToLayerMask === "function" && CF) {
+        var bits = 0;
+        if (CF.Solid !== undefined) bits |= CF.Solid;
+        if (CF.AirWall !== undefined) bits |= CF.AirWall;
+        if (!bits) bits = 1;
+        var lm = AD.CollisionFilterToLayerMask(bits);
+        if (lm) return lm;
+        if (CF.Solid !== undefined) {
+          lm = AD.CollisionFilterToLayerMask(CF.Solid);
+          if (lm) return lm;
+        }
+      }
+    } catch (eLm) { }
+    return 0;
+  }
+  function computeSafeBehindPos(bActor, ax, ay, dir, wantDist, aActor) {
     var d = (dir >= 0) ? 1 : -1;
     var backX = -d;
     var safeDist = wantDist;
     try {
-      var ap = bActor && bActor.ActorPosition;
-      if (ap && typeof ap.CheckCollideWithNoMove === "function") {
+      /* Prefer the outgoing active actor's live ActorPosition (already inside the room)
+       * so the wall check never casts from a stale/inactive position on the incoming actor. */
+      var ap = (aActor && aActor.ActorPosition) || (bActor && bActor.ActorPosition);
+      var layerMask = resolveSolidLayerMask();
+      if (ap && typeof ap.CheckCollideWithNoMove === "function" && layerMask) {
         var dirFp = v2ToFp2(backX, 0);
         var lenFp = f2(wantDist + WALL_MARGIN);
-        /* CollisionFilter: Solid(1) | AirWall(4) = 5 */
-        var hit = ap.CheckCollideWithNoMove(dirFp, lenFp, 5, false);
+        var hit = ap.CheckCollideWithNoMove(dirFp, lenFp, layerMask, false);
         if (hit && hit.collider) {
           var hd = fp(hit.distance);
           if (isFinite(hd)) safeDist = Math.max(0, Math.min(wantDist, hd - WALL_MARGIN));
         }
+      } else if (!layerMask) {
+        /* Safe fallback: if LayerMask could not be resolved, stay at A's position instead of risking a wall clip. */
+        safeDist = 0;
       }
-    } catch (eCol) { }
+    } catch (eCol) { safeDist = 0; }
     return { x: ax + backX * safeDist, y: ay, dir: d, dist: safeDist };
   }
 
@@ -1144,9 +1168,9 @@
     var dir = (num(ctx.dir) >= 0) ? 1 : -1;
     if (num(ctx.dir) === 0) dir = 1;
 
-    /* Put B at A's valid position first so CheckCollideWithNoMove rays from A's exact spot */
+    /* Put B at A's valid position first, and cast from A's live ActorPosition when available */
     try { b.SetPostionVector3(new CS.UnityEngine.Vector3(ax, ay, 0)); } catch (eP0) { }
-    var sp = computeSafeBehindPos(b, ax, ay, dir, BEHIND_DIST);
+    var sp = computeSafeBehindPos(b, ax, ay, dir, BEHIND_DIST, ctx.fromActor || null);
     try { b.SetPostionVector3(new CS.UnityEngine.Vector3(sp.x, sp.y, 0)); } catch (eP1) { }
     try { b.Dir = sp.dir; } catch (eD) { }
     setActorAlphaSafe(b, 1);

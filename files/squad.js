@@ -575,14 +575,23 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     var ids = squadCfg() || [], gid = gameHeroId(), src = "cfg", dedup = 0, out = [], i5;
     if (!(gid > 0)) gid = 0;                          /* the battle itself vouches for it */
-    var keepOrder = !!(S.slRestoredIds && ids.length === 4 && gid > 0 && ids.indexOf(gid) >= 0);
+    var srKeep = null;
+    try {
+      var curDunP = currentRunDungeon();
+      if (S.sameRunKeep && curDunP && S.sameRunKeep.dun === curDunP && Array.isArray(S.sameRunKeep.ids) && S.sameRunKeep.ids.length === 4) {
+        srKeep = S.sameRunKeep;
+        ids = srKeep.ids.slice();
+      }
+    } catch (eSrK) { }
+    var keepOrder = !!((srKeep || S.slRestoredIds) && ids.length === 4 && gid > 0 && ids.indexOf(gid) >= 0);
     if (gid > 0 && !keepOrder) {
       src = "game";
       for (i5 = 0; i5 < ids.length; i5++) { if (num(ids[i5]) === gid) { dedup = 1; break; } }
       out.push(gid);
       for (i5 = 0; i5 < ids.length && out.length < 4; i5++) { if (num(ids[i5]) !== gid) out.push(num(ids[i5])); }
     } else {
-      if (keepOrder) src = "sl-keep";
+      if (srKeep && keepOrder) src = "same-run-keep";
+      else if (keepOrder) src = "sl-keep";
       for (i5 = 0; i5 < ids.length && out.length < 4; i5++) { out.push(num(ids[i5])); }
     }
     for (i5 = 0; i5 < DEFAULT_IDS.length && out.length < 4; i5++) { if (out.indexOf(DEFAULT_IDS[i5]) < 0) out.push(DEFAULT_IDS[i5]); }
@@ -1621,7 +1630,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       S.persistBlockedDungeon = null;
     }
     S.savedRunSig = null; S.savedRunKey = null; S.savedRunIdsKey = null; S.savedMdSig = null; S.savedFacSig = null; S.savedSrSig = null; S.slCheckedDungeon = null; S.slCheckedSig = null;
-    S.slRestoredIds = 0; S.slMemberData = null; S.slSharedRes = null; S.slSelfAttrDiff = null;
+    S.slRestoredIds = 0; S.slMemberData = null; S.slSharedRes = null; S.slSelfAttrDiff = null; S.sameRunKeep = null;
     S.blueK0 = {}; S.blueCnt = {}; S.blueById = {}; S.blueDone = {};
     G.__lsBlueK = {}; G.__lsBlueDone = {};
     var keepSettlementSnap = !!(S.__lsSettlementSnap && S.__lsSettlementSnap.locked && (!why || String(why).indexOf("breed-quit") === 0 || why === "not-rogue"));
@@ -1991,19 +2000,19 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var tsSlots = [[9, "mp9", "max9"], [10, "mp10", "max10"]];
       for (var tsi = 0; tsi < tsSlots.length; tsi++) {
         var tsId = tsSlots[tsi][0], tsKey = tsSlots[tsi][1], tsMaxKey = tsSlots[tsi][2];
-        if (isFinite(md[tsKey]) && md[tsKey] >= 0) {
-          var tsCap = 100;
-          try { var cTs = fp(at.GetMPMax(tsId)); if (cTs > 0) tsCap = cTs; } catch (eMTs) { }
-          var wantTs = Math.max(0, Math.min(num(md[tsKey]), tsCap));
-          try { at.SetMP(f2(wantTs), tsId); } catch (eSTs) {
-            try { var curTs = fp(at.GetMP(tsId)); at.ChangeMPBy(f2(wantTs - curTs), tsId); } catch (eCTs) { }
-          }
-          S.spRec = S.spRec || {};
-          S.spRec[m.idx] = S.spRec[m.idx] || { sp: -1, max: 100, mp11: -1, max11: 100, mp9: -1, max9: 100, mp10: -1, max10: 100, atMs: nowMs() };
-          S.spRec[m.idx][tsKey] = wantTs;
-          S.spRec[m.idx][tsMaxKey] = tsCap;
-          S.spRec[m.idx].atMs = nowMs();
+        var tsCap = 100;
+        try { var cTs = fp(at.GetMPMax(tsId)); if (cTs > 0) tsCap = cTs; } catch (eMTs) { }
+        /* On SL reload / room entry, Inherit Skill cooldowns start full (ready), matching vanilla BBEE;
+         * never restore stale mid-spawn values like 0.07 from squad_select.json. */
+        var wantTs = tsCap;
+        try { at.SetMP(f2(wantTs), tsId); } catch (eSTs) {
+          try { var curTs = fp(at.GetMP(tsId)); at.ChangeMPBy(f2(wantTs - curTs), tsId); } catch (eCTs) { }
         }
+        S.spRec = S.spRec || {};
+        S.spRec[m.idx] = S.spRec[m.idx] || { sp: -1, max: 100, mp11: -1, max11: 100, mp9: -1, max9: 100, mp10: -1, max10: 100, atMs: nowMs() };
+        S.spRec[m.idx][tsKey] = wantTs;
+        S.spRec[m.idx][tsMaxKey] = tsCap;
+        S.spRec[m.idx].atMs = nowMs();
       }
       if (reuseSrc !== "self" && tag !== "restore-build") {
         var capM = 1000;
@@ -5924,6 +5933,24 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         try { if (bm.RefreshBuffAttrForce) bm.RefreshBuffAttrForce(); } catch (eRf) { }
       }
       log("burst clear slot=" + (m ? m.idx : "?") + " id=" + (m ? m.id : "?") + " cleared=" + cleared + " why=" + (why || "-"));
+      if (cleared && S.battle && S.battle.PlayerObjMgr && S.battle.PlayerObjMgr.ActorList) {
+        try {
+          var alB = S.battle.PlayerObjMgr.ActorList, cntB = num(alB.Count);
+          var hsFixed = 0;
+          for (var ei = 0; ei < cntB; ei++) {
+            var ea = alB.get_Item ? alB.get_Item(ei) : alB[ei];
+            if (!ea || ea.IsMonster !== true || !ea.BuffMgr || !ea.BuffMgr.Find || !ea.BuffMgr.Remove) continue;
+            try {
+              if (ea.BuffMgr.Find("1205_behitstop")) {
+                ea.BuffMgr.Remove("1205_behitstop");
+                if (ea.BuffMgr.RefreshBuffAttrForce) ea.BuffMgr.RefreshBuffAttrForce();
+                hsFixed++;
+              }
+            } catch (eHs) { }
+          }
+          if (hsFixed > 0) log("burst hitstop cleared enemies=" + hsFixed + " why=" + (why || "-"));
+        } catch (eEd) { log("burst hitstop clear EXC " + eEd); }
+      }
     } catch (e0) { log("burst clear EXC " + e0); }
     return cleared;
   }
@@ -7904,11 +7931,14 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           if (S.abortKey !== ak) { S.abortKey = ak; log("roster abort at i=" + i + " id=" + def.id); }
           return false;
         }
-        var kept = rematMember(battle, i, def.id);
+        var curDunR = currentRunDungeon();
+        var keptSame = (S.sameRunKeep && curDunR && S.sameRunKeep.dun === curDunR && S.sameRunKeep.rows && S.sameRunKeep.rows[i] && S.sameRunKeep.rows[i].id === def.id)
+          ? S.sameRunKeep.rows[i] : null;
+        var kept = keptSame || rematMember(battle, i, def.id);
         var m = { idx: i, id: def.id, actor: actor, dead: false, alive: true, hp: 0, maxHp: 0, skills: [],
                   /* Every member owns its OWN generator result.  A reused actor's pointer can be
                    * recycled by the engine, so never key the FesActor by pointer for this. */
-                  fesActor: (reuseSrc === "self" ? null : (faSlot(i) || genMemberFesActor(def.id, i))),
+                  fesActor: (reuseSrc === "self" ? null : ((keptSame && keptSame.fa && fesId(keptSame.fa) === def.id) ? keptSame.fa : (faSlot(i) || genMemberFesActor(def.id, i)))),
                   isSelf: (reuseSrc === "self"),
                   selfInit: (reuseSrc === "self" && actor && actor.Input && actor.ComboKill) ? 1 : 0,
                   inputReady: (reuseSrc === "self" && actor && actor.Input && actor.ComboKill) ? 1 : 0,
@@ -7940,7 +7970,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           return false;
         }
         try {
-          if (isBreedSlMode && S.slMemberData && S.slMemberData[def.id]) restoreMemberDataOnBuild(m, S.slMemberData[def.id], reuseSrc);
+          if (keptSame) {
+            restoreRematResources(m, keptSame);
+          } else if (isBreedSlMode && S.slMemberData && S.slMemberData[def.id]) {
+            restoreMemberDataOnBuild(m, S.slMemberData[def.id], reuseSrc);
+          }
         } catch (eMd) { log("sl restore member EXC id=" + def.id + " " + eMd); }
         try { m.maxHp = fp(actor.Attr.MaxHp); m.hp = fp(actor.Attr.HP); } catch (e) { }
         if (reuseSrc) {
@@ -7968,6 +8002,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (S.members.length >= ROSTER.length) {
       log("attr created n=" + (S.createdN || 0));
       log("roster ready n=" + S.members.length + " rosterKey=" + rosterKey());
+      if (S.sameRunKeep && S.sameRunKeep.sharedRes) {
+        try { S.sharedRes = Object.assign({}, S.sameRunKeep.sharedRes); } catch (eSrK2) { }
+      }
+      if (S.sameRunKeep) {
+        log("same-run keep applied ids=" + S.sameRunKeep.ids.join(","));
+        S.sameRunKeep = null;
+      }
       try { syncActiveRunMemberUids(currentRunDungeon() || S.intentRunDungeon); } catch (eSu) { }
       /* 0.9.4 (C1): only a *real run* battle may consume the one-shot intent. The prepare /
        * lobby screen also passes rogueNow(), so require a live PlayerSelf as well; otherwise
@@ -8050,6 +8091,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       try { spPaint(_m0, "roster"); } catch (eR3) { log("roster draw EXC " + eR3); }
       try {
         var uimB0 = BJ.Instance && BJ.Instance.UIMain;
+        if (uimB0 && uimB0.ShowPlayerStatus && _m0.actor) uimB0.ShowPlayerStatus(_m0.actor);
         if (uimB0 && uimB0.RefreshBlessStatusUI) uimB0.RefreshBlessStatusUI(true);
         refreshBlessHudList(uimB0, _m0);
       } catch (eRb0) { }
@@ -8081,6 +8123,21 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       try { S.builtBid = battle.__squadBid; } catch (e) { }
       initProjections();
       snapshotSkills(battle);
+      /* Final bottom-left UI sync after S.active, projection, and S.skills are all settled. */
+      if (_m0 && _m0.actor) {
+        try {
+          hudInvalidate(_m0.actor, "roster-end");
+          var uimEnd = BJ.Instance && BJ.Instance.UIMain;
+          if (uimEnd && uimEnd.ShowPlayerStatus) uimEnd.ShowPlayerStatus(_m0.actor);
+          var ssEnd = uimEnd && uimEnd.R ? uimEnd.R.SelfStatus : null;
+          if (ssEnd && typeof ssEnd.RefreshMp === "function") ssEnd.RefreshMp();
+          if (uimEnd && uimEnd.RefreshBlessStatusUI) uimEnd.RefreshBlessStatusUI(true);
+          refreshBlessHudList(uimEnd, _m0);
+          if (BJ.Instance && BJ.Instance.RefreshTeacherSkills) BJ.Instance.RefreshTeacherSkills(!isEnterStageInFlight() && !isPlayerSkillCmdBlocked());
+          spRefreshSkillBtn();
+          syncActorSpecWidget(_m0, "roster-end");
+        } catch (eUiEnd) { }
+      }
       installDeathHook(battle);
     installNotifyDieHook();
       installRoomHook(battle);
@@ -9786,8 +9843,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       }
       if (changed > 0) {
         try { if (a.SkillMgr && a.SkillMgr.InitSkills) a.SkillMgr.InitSkills(); } catch (eSk) { }
-        try { if (bj && bj.RefreshTeacherSkills) bj.RefreshTeacherSkills(true); } catch (eRt) { }
-        try { if (bj && bj.RefreshSummonSkills) bj.RefreshSummonSkills(true); } catch (eRs) { }
+        try { if (bj && bj.RefreshTeacherSkills) bj.RefreshTeacherSkills(!isEnterStageInFlight() && !isPlayerSkillCmdBlocked()); } catch (eRt) { }
+        try { if (bj && bj.RefreshSummonSkills) bj.RefreshSummonSkills(!isEnterStageInFlight() && !isPlayerSkillCmdBlocked()); } catch (eRs) { }
         log("bless trig sync[" + (tag || "-") + "] slot=" + m.idx + " id=" + m.id + " n=" + blesses.length + " changed=" + changed);
       }
       return changed;
@@ -11010,8 +11067,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       /* native tail: without these the trigger exists but the SP skill/button never shows up */
       var tail = "none";
       try { if (a.SkillMgr && a.SkillMgr.InitSkills) { a.SkillMgr.InitSkills(); tail = "InitSkills"; } } catch (eSK) { }
-      try { if (bj.RefreshTeacherSkills) bj.RefreshTeacherSkills(true); } catch (eRT) { }
-      try { if (bj.RefreshSummonSkills) bj.RefreshSummonSkills(true); } catch (eRS) { }
+      try { if (bj.RefreshTeacherSkills) bj.RefreshTeacherSkills(!isEnterStageInFlight() && !isPlayerSkillCmdBlocked()); } catch (eRT) { }
+      try { if (bj.RefreshSummonSkills) bj.RefreshSummonSkills(!isEnterStageInFlight() && !isPlayerSkillCmdBlocked()); } catch (eRS) { }
       log("sp native tail slot=" + m.idx + " skill=" + tail + " why=" + why);
       return 1;
     } catch (eG) { log("sp native trig EXC slot=" + (m && m.idx) + " | " + (eG && eG.message ? eG.message : eG)); return 0; }
@@ -11040,8 +11097,26 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (eS) { log("sp self EXC " + (eS && eS.message ? eS.message : eS)); return 0; }
   }
   /* 0.4.0-a step 1.5: the skill button caches its icon; refresh after the trigger rebuild. */
+  function isPlayerSkillCmdBlocked() {
+    try {
+      var bj = BJ.Instance;
+      var ps = bj && bj.Battle ? bj.Battle.PlayerSelf : null;
+      var inp = ps && ps.Input;
+      var skillCmd = (CS && CS.GamePlay && CS.GamePlay.InputCmd && CS.GamePlay.InputCmd.Skill !== undefined)
+        ? CS.GamePlay.InputCmd.Skill : 3;
+      return !!(inp && typeof inp.IsInputCmdBlock === "function" && inp.IsInputCmdBlock(skillCmd));
+    } catch (eSb) { return false; }
+  }
   function spRefreshSkillBtn() {
     try {
+      /* BattleUI.RefreshSkillBtn() hides R.SklillBtnsGesture (Inherit Skills + Burst icons) whenever
+       * InputCmd.Skill is blocked (e.g. during BattleProcess_EnterStage), and EnterStage never
+       * calls RefreshSkillBtn() again after unblocking. Defer instead of hiding them. */
+      if (isEnterStageInFlight() || isPlayerSkillCmdBlocked()) {
+        S.pendingPostEnterUiRefresh = 1;
+        log("sp btn refresh deferred reason=enter-stage-or-skill-blocked");
+        return 0;
+      }
       var uim = BJ.Instance && BJ.Instance.UIMain;
       if (uim && uim.RefreshSkillBtn) { uim.RefreshSkillBtn(true); log("sp btn refresh ok"); return 1; }
       log("sp btn refresh skip reason=no-uimain");
@@ -11536,9 +11611,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var actStr = "";
       try { if (prev && prev.ActionMgr) actStr = String(prev.ActionMgr.CurrentActionName || "") + "(" + prev.ActionMgr.CurrentActionType + ")"; } catch (eAc) { }
       if (isTagSwap && !pm.dead && typeof tag.beginLinger === "function") {
-        tagCtx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, state: stPrev, action: actStr, pos: { x: pp.x, y: pp.y } };
+        tagCtx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, state: stPrev, action: actStr, pos: { x: pp.x, y: pp.y }, fromActor: prev };
       } else if (isDeathSwap && typeof tag.beginDeadLinger === "function") {
-        tagCtx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, state: "dead", action: actStr, pos: { x: pp.x, y: pp.y }, isDeathTakeover: true };
+        tagCtx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, state: "dead", action: actStr, pos: { x: pp.x, y: pp.y }, fromActor: prev, isDeathTakeover: true };
       }
     }
     var pmLingering = !!(isTagSwap && tagCtx && tagCtx.state === "attack");
@@ -15138,6 +15213,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           var oExit = ep.exit;
           ep.exit = function () {
             S.inEnterStage = 0;
+            S.pendingPostEnterUiRefresh = 1;
             return oExit.apply(this, arguments);
           };
         }
@@ -15447,9 +15523,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     if (isFinite(prior.mp9) && prior.mp9 >= 0 && mp9Cap > 0) {
       try { a.Attr.SetMP(f2(Math.min(prior.mp9, mp9Cap)), 9); } catch (eS9) { }
+    } else if (mp9Cap > 0) {
+      try { a.Attr.SetMP(f2(mp9Cap), 9); } catch (eS9f) { }
     }
     if (isFinite(prior.mp10) && prior.mp10 >= 0 && mp10Cap > 0) {
       try { a.Attr.SetMP(f2(Math.min(prior.mp10, mp10Cap)), 10); } catch (eS10) { }
+    } else if (mp10Cap > 0) {
+      try { a.Attr.SetMP(f2(mp10Cap), 10); } catch (eS10f) { }
     }
     var live = stRead(m);
     var liveMp11 = -1; try { liveMp11 = fp(a.Attr.GetMP(11)); } catch (eG11) { liveMp11 = -1; }
@@ -15517,6 +15597,35 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         + " cls=" + (b && b.constructor ? b.constructor.name : "?"));
     log("probe: sl reload battle=" + ptr(b) + " cls=" + (b && b.constructor ? b.constructor.name : "?"));
     comboFinish("battle");
+    /* Preserve live squad order, FesActors (with all in-run potentials), and resources when
+     * CreateBattle() rebuilds the Battle object inside the SAME Mind Training dungeon run
+     * (e.g. crossing biomes / Reset Space while a non-1P member is active). */
+    var keepSameRun = null;
+    try {
+      var curDunBg = currentRunDungeon();
+      var isBreedRunBg = !(isTryoutSquad() || isChallengeSquad() || isBossRushSquad());
+      if (isBreedRunBg && curDunBg && S.intentRunDungeon && curDunBg === S.intentRunDungeon && S.members && S.members.length === 4) {
+        captureRemat(old || b, S.members);
+        var kIds = [], kRows = [];
+        for (var ki = 0; ki < S.members.length; ki++) {
+          var km = S.members[ki];
+          if (!km) continue;
+          kIds.push(km.id);
+          var rBase = (S.rosterRemat && S.rosterRemat.rows && S.rosterRemat.rows[km.idx]) ? Object.assign({}, S.rosterRemat.rows[km.idx]) : { id: km.id, dead: !!km.dead };
+          rBase.mp9 = undefined;
+          rBase.mp10 = undefined;
+          var rawFa = km.fesActor || (S.active === km.idx ? getProjection() : null);
+          rBase.fa = rawFa ? (cloneFesJsonSafe(rawFa) || rawFa) : null;
+          kRows[km.idx] = rBase;
+        }
+        if (kIds.length === 4) {
+          keepSameRun = { dun: curDunBg, ids: kIds, rows: kRows, sharedRes: S.sharedRes ? Object.assign({}, S.sharedRes) : null };
+          try { persistActiveRun(curDunBg, kIds); } catch (ePrBg) { }
+          log("same-run keep captured ids=" + kIds.join(","));
+        }
+      }
+    } catch (eKsBg) { log("same-run keep capture EXC " + eKsBg); keepSameRun = null; }
+    S.sameRunKeep = keepSameRun;
     S.battle = b;
     S.rosterRemat = null; S.mpSnap = {}; S.slCheckedDungeon = null; S.slCheckedSig = null; S.offLogged = 0; S.baseSprEntries = null; S.sharedRes = null;
     S.members = []; S.stBase = {}; S.stBaseTry = {}; S.rosterEpoch = (S.rosterEpoch | 0) + 1; S.active = -1; S.mpRec = {}; S.pendingHeavy = null; S.pendingCamDiag = null;
@@ -16001,6 +16110,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     var bj = BJ.Instance;
     if (!bj || !bj.Battle) {
+      if (!S.archiveCloneHookDone && (S.frames % 30) === 0) {
+        try { installArchiveCloneHook(); } catch (eAchIdle) { }
+      }
       if (src === "hud" && (S.frames++ % 600) === 0) log("tick idle no-battle frames=" + S.frames);
       return;
     }
@@ -16016,6 +16128,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       runBornChecks();
       runBehitChecks();
       if (ready) {
+        if (S.pendingPostEnterUiRefresh && !isEnterStageInFlight() && !isPlayerSkillCmdBlocked()) {
+          S.pendingPostEnterUiRefresh = 0;
+          try {
+            var bjPe = BJ.Instance, uimPe = bjPe && bjPe.UIMain, cmPe = curMember();
+            if (bjPe && bjPe.RefreshTeacherSkills) bjPe.RefreshTeacherSkills(true);
+            if (bjPe && bjPe.RefreshSummonSkills) bjPe.RefreshSummonSkills(true);
+            if (uimPe && uimPe.RefreshSkillBtn) uimPe.RefreshSkillBtn(true);
+            if (cmPe) syncActorSpecWidget(cmPe, "post-enter");
+            log("post-enter skill btn refresh ok slot=" + (cmPe ? cmPe.idx : -1));
+          } catch (ePe) { log("post-enter skill btn refresh EXC " + ePe); }
+        }
         projectionGate();                 /* G13: never let a stale projection run the UI */
         try { syncSharedResFromActive(curMember(), "tick"); } catch (eSrT) { }
         mpSample();
@@ -16053,6 +16176,70 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     runTick(src, dt);
   }
+
+  /* --------------------------------------------------- archive clone hook */
+  function cloneActiveRunSlot(fromSlot, toSlot) {
+    try {
+      var f = num(fromSlot), t = num(toSlot);
+      if (!(f > 0) || !(t > 0) || f === t) return 0;
+      var o = cfgFileObj();
+      if (!o || typeof o !== "object") return 0;
+      var fKey = activeSlotKey(f), tKey = activeSlotKey(t);
+      var src = (o.activeRuns && typeof o.activeRuns === "object" && o.activeRuns[fKey] && o.activeRuns[fKey].active === 1)
+        ? o.activeRuns[fKey]
+        : ((o.activeRun && o.activeRun.active === 1 && num(o.activeRun.saveSlot || 0) === f) ? o.activeRun : null);
+      if (!o.activeRuns || typeof o.activeRuns !== "object") o.activeRuns = {};
+      if (src) {
+        var cloned = JSON.parse(JSON.stringify(src));
+        cloned.saveSlot = t;
+        cloned.at = new Date().toISOString();
+        o.activeRuns[tKey] = cloned;
+        cfgWriteObj(o);
+        log("squad archive clone slot=" + f + "->" + t + " ids=" + (Array.isArray(cloned.ids) ? cloned.ids.join(",") : "-"));
+        return 1;
+      }
+      if (o.activeRuns[tKey]) {
+        delete o.activeRuns[tKey];
+        cfgWriteObj(o);
+        log("squad archive clone cleared stale target slot=" + t + " from solo slot=" + f);
+        return 1;
+      }
+    } catch (eCa) { log("squad archive clone EXC " + eCa); }
+    return 0;
+  }
+  function installArchiveCloneHook() {
+    var specs = [
+      ["Window/GameArchive_Standalone", "CloneArchive"],
+      ["Window/GameArchive_Mobile", "CloneArchiveImpl"],
+      ["Window/GameArchive_OhosPc", "CloneArchiveImpl"]
+    ];
+    var hit = 0;
+    for (var i = 0; i < specs.length; i++) {
+      var modName = specs[i][0], methodName = specs[i][1];
+      try {
+        var M = req(modName);
+        var C = M && (M.default || M);
+        var P = C && C.prototype;
+        if (!P || typeof P[methodName] !== "function") continue;
+        if (P[methodName].__lsSquadCloneHook) { hit++; continue; }
+        var origFn = P[methodName];
+        var wrapped = (function (orig, mName) {
+          return function (fromSlot, toSlot) {
+            var res = orig.apply(this, arguments);
+            try { cloneActiveRunSlot(fromSlot, toSlot); } catch (eCw) { }
+            return res;
+          };
+        })(origFn, modName + "." + methodName);
+        wrapped.__lsSquadCloneHook = 1;
+        P[methodName] = wrapped;
+        hit++;
+        log("hook: " + modName + "." + methodName + " patched");
+      } catch (eAh) { }
+    }
+    if (hit > 0) S.archiveCloneHookDone = 1;
+    return hit;
+  }
+  try { installArchiveCloneHook(); } catch (eAchBoot) { }
 
   /* --------------------------------------------------- register channels */
   try {

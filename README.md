@@ -1,12 +1,12 @@
 # Cross Tag — Local Tag Team Mod
 
-**BlazBlue Entropy Effect (Steam)** · Version `1.0.0`
+**BlazBlue Entropy Effect (Steam)** · Version `1.0.1`
 
 A completely self-contained **4-character local tag-team** mod for *BlazBlue Entropy Effect*. Build a 4-hero squad, tag between members mid-combat with active linger swaps, manage shared team progression, and play across Mind Training, Squad Tryout, Squad Challenge, and Squad BossRush.
 
 No third-party mod manager or extra dependencies are required (works both **standalone** via the included installer and alongside compatible mod loaders).
 
-- **Download (GitHub Releases)**: Grab `Cross-Tag-v1.0.0.zip` from the [Releases page](https://github.com/Linqine/Cross-Tag-BBEE/releases).
+- **Download (GitHub Releases)**: Grab `Cross-Tag-v1.0.1.zip` from the [Releases page](https://github.com/Linqine/Cross-Tag-BBEE/releases).
 - **Reverse-Engineering & Modding Notes**: See [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for clean-room technical documentation on PuerTS runtime hooking, `NOAH` JS XOR payloads, Protobuf data tables, localization hashes, and `AssetBundle` (`merge.json` / `FastManifest V3`) patching.
 
 ---
@@ -45,7 +45,7 @@ No third-party mod manager or extra dependencies are required (works both **stan
    ```text
    pip install UnityPy lz4
    ```
-2. Download `Cross-Tag-v1.0.0.zip` from [Releases](https://github.com/Linqine/Cross-Tag-BBEE/releases) (or clone this repository) and extract it anywhere on your PC, keeping `mod.json`, `files/`, and `standalone/` together.
+2. Download `Cross-Tag-v1.0.1.zip` from [Releases](https://github.com/Linqine/Cross-Tag-BBEE/releases) (or clone this repository) and extract it anywhere on your PC, keeping `mod.json`, `files/`, and `standalone/` together.
 3. **Close the game completely.**
 4. Open a terminal (`cmd` or PowerShell) in the extracted `cross-tag` folder and run:
    ```text
