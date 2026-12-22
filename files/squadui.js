@@ -54,7 +54,7 @@
   var ATLAS_COOP = "UI/Atlas/HeroAvatar/HeroAvatar";
   var ATLAS = "UI/Atlas/EvoCharacter/EvoCharacter";
   var HOLDER = "SquadUI4";
-  var CELLS = 4;
+  var CELLS = 10;
 
   /* Base 1080p dimensions; scaled linearly by (canvasHeight / 1080) up to 1.5x (e.g. 1.333x on 1440p) */
   var BASE_ROW_W = 242, BASE_ROW_H = 58, BASE_ROW_GAP = 6;
@@ -383,6 +383,7 @@
     var accentW = Math.max(3, px(4));
 
     S.barW = barW; S.hpH = hpH; S.mpH = mpH; S.nameSize = nameSize;
+    S.lastLayoutN = 0;
 
     var totalH = CELLS * rowH + (CELLS - 1) * rowGap;
     var holder = node(HOLDER, parent);
@@ -457,8 +458,8 @@
       }
 
       cells.push({
-        root: cell.gameObject, rt: cell, bg: bg, accent: accent, head: head, hit: hit,
-        fill: fill, mpFill: mpFill, deadx: dx, txt: txt,
+        root: cell.gameObject, rt: cell, bg: bg, accent: accent, headBg: headBg, head: head, hit: hit,
+        hpBack: hpBack, fill: fill, mpBack: mpBack, mpFill: mpFill, deadx: dx, deadB1: b1, deadB2: b2, txt: txt,
         id: null, dead: null, label: null, active: null, spriteSrc: "", stateSig: ""
       });
     }
@@ -558,10 +559,74 @@
     if (act !== null && act !== undefined && r.slot === act) return true;
     return false;
   }
+  function layoutCellsForCount(n) {
+    if (!S.cells || !S.holder) return;
+    var sc = S.scale || 1;
+    function px(v) { return Math.round(v * sc); }
+    var use2Col = (n >= 6);
+    var colRows = use2Col ? Math.ceil(n / 2) : Math.max(1, n);
+    var bW = use2Col ? 198 : (n === 5 ? 234 : BASE_ROW_W);
+    var bH = use2Col ? 46 : (n === 5 ? 50 : BASE_ROW_H);
+    var bGap = (n >= 5) ? 5 : BASE_ROW_GAP;
+    var colGap = 6;
+    var ptSz = bH - 6;
+    var ptX = 5, ptY = 3;
+    var barX = ptX + ptSz + 6;
+    var barW = bW - barX - 8;
+    var nameY = use2Col ? 2 : 4;
+    var nameH = use2Col ? 17 : 20;
+    var nameSize = use2Col ? 13 : (n === 5 ? 14 : BASE_NAME_SIZE);
+    var hpY = use2Col ? 22 : (n === 5 ? 24 : BASE_HP_Y);
+    var hpH = use2Col ? 8 : BASE_HP_H;
+    var mpY = use2Col ? 33 : (n === 5 ? 36 : BASE_MP_Y);
+    var mpH = use2Col ? 5 : BASE_MP_H;
+
+    var rowW = px(bW), rowH = px(bH), rowGap = px(bGap), cGap = px(colGap);
+    var pPtX = px(ptX), pPtY = px(ptY), pPtSz = px(ptSz);
+    var pBarX = px(barX), pBarW = px(barW);
+    var pNameY = px(nameY), pNameH = px(nameH), pNameSize = px(nameSize);
+    var pHpY = px(hpY), pHpH = px(hpH), pMpY = px(mpY), pMpH = px(mpH);
+    var accentW = Math.max(3, px(4));
+
+    S.barW = pBarW; S.hpH = pHpH; S.mpH = pMpH; S.nameSize = pNameSize;
+    var totalW = use2Col ? (2 * rowW + cGap) : rowW;
+    var totalH = colRows * rowH + (colRows - 1) * rowGap;
+    try { S.holder.sizeDelta = V2(totalW, totalH); } catch (eHsz) {}
+
+    for (var i = 0; i < S.cells.length; i++) {
+      var c = S.cells[i];
+      if (!c) continue;
+      var col = use2Col ? Math.floor(i / colRows) : 0;
+      var row = use2Col ? (i % colRows) : i;
+      atTopLeft(c.rt, col * (rowW + cGap), row * (rowH + rowGap), rowW, rowH);
+      atTopLeft(c.bg.rectTransform, 0, 0, rowW, rowH);
+      atTopLeft(c.accent.rectTransform, 0, 0, accentW, rowH);
+      if (c.headBg) atTopLeft(c.headBg.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+      atTopLeft(c.head.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+      atTopLeft(c.hit.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+      if (c.hpBack) atTopLeft(c.hpBack.rectTransform, pBarX, pHpY, pBarW, pHpH);
+      atTopLeft(c.fill.rectTransform, pBarX, pHpY, pBarW, pHpH);
+      if (c.mpBack) atTopLeft(c.mpBack.rectTransform, pBarX, pMpY, pBarW, pMpH);
+      atTopLeft(c.mpFill.rectTransform, pBarX, pMpY, pBarW, pMpH);
+      atTopLeft(c.deadx, pPtX, pPtY, pPtSz, pPtSz);
+      var crossLen = Math.max(12, pPtSz - px(8));
+      var crossThk = Math.max(2, px(use2Col ? 3 : 4));
+      if (c.deadB1) c.deadB1.rectTransform.sizeDelta = V2(crossLen, crossThk);
+      if (c.deadB2) c.deadB2.rectTransform.sizeDelta = V2(crossLen, crossThk);
+      if (c.txt) {
+        atTopLeft(c.txt.rectTransform, pBarX, pNameY, pBarW, pNameH);
+        try { c.txt.fontSize = pNameSize; } catch (eFs) {}
+      }
+    }
+    S.lastLayoutN = n;
+    log("squadui: layout n=" + n + " cols=" + (use2Col ? 2 : 1) + " colRows=" + colRows + " card=" + bW + "x" + bH);
+  }
   function applyCells(ui, rows, act) {
     if (S.holder) {
       try { S.holder.gameObject.SetActive(rows && rows.length > 0) } catch (eH) {}
     }
+    var n = (rows && rows.length) ? Math.min(S.cells.length, rows.length) : 0;
+    if (n > 0 && n !== S.lastLayoutN) layoutCellsForCount(n);
     var barW = S.barW, hpH = S.hpH, mpH = S.mpH;
     for (var k = 0; k < S.cells.length; k++) {
       var c = S.cells[k], r = rows[k];
@@ -635,6 +700,7 @@
     S.scale = 1; S.barW = BASE_BAR_W; S.hpH = BASE_HP_H; S.mpH = BASE_MP_H; S.nameSize = BASE_NAME_SIZE;
     S.waitSaid = 0; S.emptySaid = 0; S.readySaid = 0; S.rowSaid = 0; S.srcTmp = null; S.noFont = 0; S.textSaid = {};
     S.hudOptHidden = 0;
+    S.lastLayoutN = 0;
   }
   function isHudEnabled() {
     try {
@@ -660,6 +726,7 @@
     }
     if (S.hudOptHidden) {
       S.hudOptHidden = 0;
+    S.lastLayoutN = 0;
       if (S.holder) { try { S.holder.gameObject.SetActive(true); } catch (eOn) {} }
       if (S.fb) { try { S.fb.gameObject.SetActive(true); } catch (eOnFb) {} }
       S.sig = "";
@@ -673,6 +740,8 @@
     S.waitSaid = 0;
     if (!rows.length) {
       if (S.holder) { try { S.holder.gameObject.SetActive(false) } catch (eH0) {} }
+      if (S.fb) { try { S.fb.gameObject.SetActive(false) } catch (eFb0) {} }
+      S.sig = "";
       if (!S.emptySaid) { S.emptySaid = 1; log("squadui: api empty rows=0") }
       return;
     }
@@ -713,7 +782,10 @@
 
     try {
       if (S.mode === "cells" && S.cells) applyCells(ui, rows, act);
-      else if (S.mode === "line" && S.fb) S.fb.text = lineText(rows);
+      else if (S.mode === "line" && S.fb) {
+        try { S.fb.gameObject.SetActive(true); } catch (eFbOn) {}
+        S.fb.text = lineText(rows);
+      }
     } catch (e) { oops("refresh", e); return }
     log("squadui: refresh n=" + rows.length + " changed=1");
   }

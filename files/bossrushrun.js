@@ -114,7 +114,7 @@
         var HeroIdAndSkin = BPmod && BPmod.HeroIdAndSkin;
         var AUmod = req("GamePlay/AvatarUtil");
         var SkinUtil = AUmod && AUmod.SkinUtil;
-        if (bs && bs.active && bs.fesActors && bs.fesActors.length === 4 && BP && typeof BP.PreloadBattle === "function") {
+        if (bs && bs.active && bs.fesActors && bs.fesActors.length >= 2 && bs.fesActors.length <= 10 && BP && typeof BP.PreloadBattle === "function") {
           var origPB = BP.PreloadBattle;
           BP.PreloadBattle = async function (reqObj) {
             try {

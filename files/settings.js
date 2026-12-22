@@ -47,7 +47,19 @@
 
   var CFG_PATH = resolveCfgPath();
   var LOGP = resolveLogPath();
-  var DEFAULT_CUSTOM_KEYS = ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"];
+  var DEFAULT_CUSTOM_KEYS = [
+    "Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4", "Alt+Alpha5",
+    "Alt+Alpha6", "Alt+Alpha7", "Alt+Alpha8", "Alt+Alpha9", "Alt+Alpha0"
+  ];
+  var MIN_SQUAD_SIZE = 2;
+  var MAX_SQUAD_SIZE = 10;
+  var DEFAULT_SQUAD_SIZE = 4;
+  function normalizeSquadSize(v) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n) || n < MIN_SQUAD_SIZE) return DEFAULT_SQUAD_SIZE;
+    if (n > MAX_SQUAD_SIZE) return MAX_SQUAD_SIZE;
+    return n;
+  }
   var LEGACY_SCHEME_KEYS = {
     alt1234: ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"],
     num14: ["Keypad1", "Keypad2", "Keypad3", "Keypad4"],
@@ -94,14 +106,40 @@
     if (typeof arr === "string") {
       try { arr = JSON.parse(arr); } catch (eJ) { arr = null; }
     }
-    var base = LEGACY_SCHEME_KEYS[legacyScheme] || DEFAULT_CUSTOM_KEYS;
-    if (!Array.isArray(arr) || arr.length !== 4) return base.slice();
+    var base = DEFAULT_CUSTOM_KEYS.slice();
+    var leg = LEGACY_SCHEME_KEYS[legacyScheme];
+    if (Array.isArray(leg)) {
+      for (var li = 0; li < leg.length && li < MAX_SQUAD_SIZE; li++) base[li] = leg[li];
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return base;
     var out = [];
-    for (var i = 0; i < 4; i++) {
-      var s = (arr[i] != null) ? String(arr[i]).trim() : "";
+    for (var i = 0; i < MAX_SQUAD_SIZE; i++) {
+      var s = (i < arr.length && arr[i] != null) ? String(arr[i]).trim() : "";
       out.push(s || base[i]);
     }
     return out;
+  }
+
+  function activeSlotNum() {
+    try {
+      if (typeof G.__lsSquad_getActiveSlot === "function") {
+        var s0 = Number(G.__lsSquad_getActiveSlot());
+        if (isFinite(s0) && s0 > 0) return Math.floor(s0);
+      }
+    } catch (e0) { }
+    try {
+      var AE = require("Archive/ArchiveEnv");
+      var A = AE && (AE.default || AE.ArchiveEnv || AE);
+      if (A && A.ActiveSlot != null) {
+        var s1 = Number(A.ActiveSlot);
+        if (isFinite(s1) && s1 > 0) return Math.floor(s1);
+      }
+    } catch (e1) { }
+    return 0;
+  }
+  function activeSlotKey() {
+    var s = activeSlotNum();
+    return s > 0 ? ("slot:" + s) : "default";
   }
 
   function getCache() {
@@ -109,7 +147,16 @@
     if (!cache) {
       var o = readCfgObj() || {};
       var sk = o.squadKeys ? String(o.squadKeys) : "alt1234";
-      var hasExplicitKeys = Array.isArray(o.customKeys) && o.customKeys.length === 4;
+      var hasExplicitKeys = Array.isArray(o.customKeys) && o.customKeys.length >= 4;
+      var sss = {}, sjm = {};
+      if (o.slotSquadSizes && typeof o.slotSquadSizes === "object") {
+        var ssk = Object.keys(o.slotSquadSizes);
+        for (var si = 0; si < ssk.length; si++) sss[ssk[si]] = normalizeSquadSize(o.slotSquadSizes[ssk[si]]);
+      }
+      if (o.slotJointMults && typeof o.slotJointMults === "object") {
+        var smk = Object.keys(o.slotJointMults);
+        for (var mi = 0; mi < smk.length; mi++) sjm[smk[mi]] = normalizeJointMult(o.slotJointMults[smk[mi]]);
+      }
       cache = G.__lsSquadOptsCache = {
         squadKeys: sk,
         customKeys: normalizeCustomKeys(hasExplicitKeys ? o.customKeys : null, sk),
@@ -119,14 +166,58 @@
         quickSell: (String(o.quickSell) === "on") ? "on" : "off",
         skipHold: (String(o.skipHold) === "on") ? "on" : "off",
         jointMult: normalizeJointMult(o.jointMult),
+        squadSize: normalizeSquadSize(o.squadSize),
+        slotSquadSizes: sss,
+        slotJointMults: sjm,
         squadHud: (String(o.squadHud) === "off") ? "off" : "on"
       };
+    } else {
+      if (cache.squadSize == null) {
+        var o2 = readCfgObj() || {};
+        cache.squadSize = normalizeSquadSize(o2.squadSize);
+      }
+      if (!cache.slotSquadSizes || typeof cache.slotSquadSizes !== "object") cache.slotSquadSizes = {};
+      if (!cache.slotJointMults || typeof cache.slotJointMults !== "object") cache.slotJointMults = {};
+      if (!Array.isArray(cache.customKeys) || cache.customKeys.length < MAX_SQUAD_SIZE) {
+        cache.customKeys = normalizeCustomKeys(cache.customKeys, cache.squadKeys);
+      }
     }
     return cache;
   }
   function getOpt(key) {
+    if (typeof G.__lsSquad_getOpt === "function" && (key === "squadSize" || key === "jointMult")) {
+      return G.__lsSquad_getOpt(key);
+    }
     var cache = getCache();
+    if (key === "squadSize") {
+      var sk = activeSlotKey();
+      return (cache.slotSquadSizes && cache.slotSquadSizes[sk] != null) ? normalizeSquadSize(cache.slotSquadSizes[sk]) : DEFAULT_SQUAD_SIZE;
+    }
+    if (key === "jointMult") {
+      var sk2 = activeSlotKey();
+      return (cache.slotJointMults && cache.slotJointMults[sk2] != null) ? normalizeJointMult(cache.slotJointMults[sk2]) : normalizeJointMult(cache.jointMult);
+    }
     return cache[key];
+  }
+  function getDisplayOpt(key) {
+    if (!isOutOfBattle() && (key === "squadSize" || key === "jointMult")) {
+      try {
+        if (typeof G.__lsSquad_getRunInfo === "function") {
+          var ri = G.__lsSquad_getRunInfo();
+          if (ri) {
+            if (key === "squadSize" && ri.runSquadSize >= MIN_SQUAD_SIZE && ri.runSquadSize <= MAX_SQUAD_SIZE) return ri.runSquadSize;
+            if (key === "jointMult" && ri.runJointMult >= 1 && ri.runJointMult <= 10) return ri.runJointMult;
+          }
+        }
+      } catch (eRi) { }
+      if (key === "squadSize") {
+        try {
+          var st = G.__lsSquad && G.__lsSquad.state;
+          if (st && Array.isArray(st.members) && st.members.length >= MIN_SQUAD_SIZE && st.members.length <= MAX_SQUAD_SIZE) return st.members.length;
+        } catch (eSt) { }
+      }
+    }
+    return getOpt(key);
   }
   function setOpt(key, val) {
     if (!key) return;
@@ -136,10 +227,28 @@
     }
     var cache = getCache();
     var cur = readCfgObj() || {};
+    var slot = activeSlotNum();
+    var sk = slot > 0 ? ("slot:" + slot) : "default";
     if (key === "jointMult") {
       var jm = normalizeJointMult(val);
-      cache.jointMult = jm;
-      cur.jointMult = jm;
+      if (slot > 0) {
+        cache.slotJointMults[sk] = jm;
+        if (!cur.slotJointMults || typeof cur.slotJointMults !== "object") cur.slotJointMults = {};
+        cur.slotJointMults[sk] = jm;
+      } else {
+        cache.jointMult = jm;
+        cur.jointMult = jm;
+      }
+    } else if (key === "squadSize") {
+      var ss = normalizeSquadSize(val);
+      if (slot > 0) {
+        cache.slotSquadSizes[sk] = ss;
+        if (!cur.slotSquadSizes || typeof cur.slotSquadSizes !== "object") cur.slotSquadSizes = {};
+        cur.slotSquadSizes[sk] = ss;
+      } else {
+        cache.squadSize = ss;
+        cur.squadSize = ss;
+      }
     } else if (key === "customKeys") {
       var ck = normalizeCustomKeys(val, cache.squadKeys);
       cache.customKeys = ck;
@@ -273,6 +382,9 @@
         tab: "\u8054\u5408",
         multName: "\u8054\u5408\u500d\u7387",
         multHint: "\u8c03\u6574\u8054\u5408\u6a21\u5f0f\u4e0b\u7684\u654c\u4eba\u8840\u91cf\u3001\u623f\u95f4\u5012\u8ba1\u65f6\u3001\u5404\u7c7b\u5956\u52b1\u4e0e\u751f\u547d\u5408\u5242/\u989d\u5916\u65f6\u95f4\u500d\u7387\uff081~10\uff0c\u6b65\u957f 0.25\uff0c\u9ed8\u8ba4 4\uff09\u3002\u4ec5\u5141\u8bb8\u5728\u6218\u6597\u5916\u4fee\u6539\u3002",
+        sizeName: "\u5c0f\u961f\u4eba\u6570",
+        sizeHint: "\u8bbe\u7f6e\u65b0\u5f00\u5bf9\u5c40\u7684\u8054\u5408\u5c0f\u961f\u4eba\u6570\uff082~10\uff0c\u9ed8\u8ba4 4\uff09\u3002\u4ec5\u5141\u8bb8\u5728\u6218\u6597\u5916\u4fee\u6539\uff0c\u5df2\u8fdb\u884c\u4e2d\u7684\u5b58\u6863\u4fdd\u6301\u539f\u4eba\u6570\u4e0d\u53d8\u3002",
+        sizeUnit: "\u4eba",
         multLockedSuffix: " (\u9501\u5b9a)",
         hudName: "\u5de6\u4e0a\u89d2\u72b6\u6001UI",
         hudLabels: ["\u663e\u793a\uff08\u9ed8\u8ba4\uff09", "\u9690\u85cf"],
@@ -294,7 +406,7 @@
         keyListening: "\u8bf7\u6309\u952e... (Esc\u53d6\u6d88)",
         resetName: "\u6062\u590d\u8054\u5408\u9ed8\u8ba4\u8bbe\u7f6e",
         resetBtn: "\u6062\u590d\u9ed8\u8ba4",
-        resetHint: "\u5c06\u8054\u5408\u500d\u7387\u3001\u72b6\u6001UI\u3001\u5207\u4eba\u6162\u52a8\u4f5c\u3001\u4f18\u5316\u6a21\u5f0f\u3001\u7b80\u5316\u51fa\u552e\u786e\u8ba4\u3001\u8df3\u8fc7\u5176\u4ed6\u957f\u6309\u4e0e\u56db\u4e2a\u5207\u4eba\u952e\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002"
+        resetHint: "\u5c06\u8054\u5408\u500d\u7387\u3001\u5c0f\u961f\u4eba\u6570\u3001\u72b6\u6001UI\u3001\u5207\u4eba\u6162\u52a8\u4f5c\u3001\u4f18\u5316\u6a21\u5f0f\u3001\u7b80\u5316\u51fa\u552e\u786e\u8ba4\u3001\u8df3\u8fc7\u5176\u4ed6\u957f\u6309\u4e0e\u5207\u4eba\u952e\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002"
       };
     }
     if (lg === "cht") {
@@ -302,6 +414,9 @@
         tab: "\u806f\u5408",
         multName: "\u806f\u5408\u500d\u7387",
         multHint: "\u8abf\u6574\u806f\u5408\u6a21\u5f0f\u4e0b\u7684\u6575\u4eba\u8840\u91cf\u3001\u623f\u9593\u5012\u6578\u3001\u5404\u985e\u734e\u52f5\u8207\u751f\u547d\u5408\u5291/\u984d\u5916\u6642\u9593\u500d\u7387\uff081~10\uff0c\u6b65\u9577 0.25\uff0c\u9810\u8a2d 4\uff09\u3002\u50c5\u5141\u8a31\u5728\u6230\u9b25\u5916\u4fee\u6539\u3002",
+        sizeName: "\u5c0f\u968a\u4eba\u6578",
+        sizeHint: "\u8a2d\u5b9a\u65b0\u958b\u5c0d\u5c40\u7684\u806f\u5408\u5c0f\u968a\u4eba\u6578\uff082~10\uff0c\u9810\u8a2d 4\uff09\u3002\u50c5\u5141\u8a31\u5728\u6230\u9b25\u5916\u4fee\u6539\uff0c\u5df2\u9032\u884c\u4e2d\u7684\u5b58\u6a94\u4fdd\u6301\u539f\u4eba\u6578\u4e0d\u8b8a\u3002",
+        sizeUnit: "\u4eba",
         multLockedSuffix: " (\u9396\u5b9a)",
         hudName: "\u5de6\u4e0a\u89d2\u72c0\u614bUI",
         hudLabels: ["\u986f\u793a\uff08\u9810\u8a2d\uff09", "\u96b1\u85cf"],
@@ -331,6 +446,9 @@
         tab: "\u30c1\u30fc\u30e0",
         multName: "\u30c1\u30fc\u30e0\u500d\u7387",
         multHint: "\u30c1\u30fc\u30e0\u30e2\u30fc\u30c9\u6642\u306e\u6575HP\u3001\u5236\u9650\u6642\u9593\u3001\u5831\u916c\u3001\u30d5\u30e9\u30b9\u30b3/\u8ffd\u52a0\u6642\u9593\u306e\u500d\u7387\uff081~10\u30010.25\u523b\u307f\u3001\u65e2\u5b9a 4\uff09\u3002\u6226\u95d8\u5916\u306e\u307f\u5909\u66f4\u53ef\u80fd\u3002",
+        sizeName: "\u30c1\u30fc\u30e0\u4eba\u6570",
+        sizeHint: "\u65b0\u898f\u30e9\u30f3\u306e\u30c1\u30fc\u30e0\u4eba\u6570\uff082~10\u3001\u65e2\u5b9a 4\uff09\u3002\u6226\u95d8\u5916\u306e\u307f\u5909\u66f4\u53ef\u80fd\u3002\u9032\u884c\u4e2d\u306e\u30bb\u30fc\u30d6\u306f\u5143\u306e\u4eba\u6570\u3092\u7dad\u6301\u3057\u307e\u3059\u3002",
+        sizeUnit: "\u4eba",
         multLockedSuffix: " (\u30ed\u30c3\u30af)",
         hudName: "\u5de6\u4e0a\u30b9\u30af\u30ef\u30c3\u30c9HUD",
         hudLabels: ["\u8868\u793a\uff08\u65e2\u5b9a\uff09", "\u975e\u8868\u793a"],
@@ -360,6 +478,9 @@
         tab: "\ud06c\ub85c\uc2a4 \ud0dc\uadf8",
         multName: "\ud569\ub3d9 \ubc30\uc728",
         multHint: "\ud06c\ub85c\uc2a4 \ud0dc\uadf8 \ubaa8\ub4dc\uc758 \uc801 HP, \uc81c\ud55c \uc2dc\uac04, \ubcf4\uc0c1 \ubc0f \uc0dd\uba85 \ud50c\ub77c\uc2a4\ud06c/\ucd94\uac00 \uc2dc\uac04 \ubc30\uc728(1~10, 0.25 \ub2e8\uc704, \uae30\ubcf8 4)\uc744 \uc870\uc815\ud569\ub2c8\ub2e4. \uc804\ud22c \uc678\uc5d0\uc11c\ub9cc \ubcc0\uacbd \uac00\ub2a5.",
+        sizeName: "\uc2a4\ucf70\ub4dc \uc778\uc6d0",
+        sizeHint: "\uc0c8 \ub7f0\uc758 \uc2a4\ucf70\ub4dc \uc778\uc6d0(2~10, \uae30\ubcf8 4)\uc744 \uc124\uc815\ud569\ub2c8\ub2e4. \uc804\ud22c \uc678\uc5d0\uc11c\ub9cc \ubcc0\uacbd \uac00\ub2a5\ud558\uba70, \uc9c4\ud589 \uc911\uc778 \uc138\uc774\ube0c\ub294 \uae30\uc874 \uc778\uc6d0\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4.",
+        sizeUnit: "\uba85",
         multLockedSuffix: " (\uc7a0\uae40)",
         hudName: "\uc88c\uc0c1\ub2e8 \uc2a4\ucf70\ub4dc HUD",
         hudLabels: ["\ud45c\uc2dc (\uae30\ubcf8)", "\uc228\uae40"],
@@ -388,6 +509,9 @@
       tab: "Cross Tag",
       multName: "Joint Multiplier",
       multHint: "Scales enemy HP, stage timer, room rewards, and flasks/extra time in Cross Tag mode (1 to 10, step 0.25, default 4). Editable only outside battle.",
+      sizeName: "Squad Size",
+      sizeHint: "Sets the squad size for new runs (2 to 10, default 4). Editable only outside battle; existing in-progress saves keep their original size.",
+      sizeUnit: "",
       multLockedSuffix: " (Locked)",
       hudName: "Top-Left Squad HUD",
       hudLabels: ["Show (Default)", "Hide"],
@@ -409,7 +533,7 @@
       keyListening: "Press key... (Esc)",
       resetName: "Reset Cross Tag Defaults",
       resetBtn: "Reset Defaults",
-      resetHint: "Restore multiplier, squad HUD, slow motion, optimization mode, quick sell rewards, skip other hold prompts, and all 4 tag keys to default values."
+      resetHint: "Restore multiplier, squad size, squad HUD, slow motion, optimization mode, quick sell rewards, skip other hold prompts, and all tag keys to default values."
     };
   }
 
@@ -657,10 +781,15 @@
       listeningSlot: -1,
       listenDelay: 0,
       restoreInputDelay: 0,
+      allRowSels: [],
+      activeRowSel: null,
       keyRows: [],
+      keyRowObjs: [],
       multCtrl: null,
+      sizeCtrl: null,
       switchers: {},
       syncAll: null,
+      refreshNav: null,
       refreshKeyLabels: null,
       setInputLock: setListeningInputLock,
       stopListening: function (cancelRestore) {
@@ -675,6 +804,30 @@
         if (this.refreshKeyLabels) this.refreshKeyLabels();
       }
     };
+    function sameObj(a, b) {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      try { return typeof a.Equals === "function" && !!a.Equals(b); } catch (e) { return false; }
+    }
+    function registerRowSel(selTr) {
+      if (!aliveObj(selTr)) return;
+      for (var ri = 0; ri < state.allRowSels.length; ri++) {
+        if (sameObj(state.allRowSels[ri], selTr)) return;
+      }
+      state.allRowSels.push(selTr);
+    }
+    function setSelectedRowVisual(selTr) {
+      state.activeRowSel = aliveObj(selTr) ? selTr : null;
+      for (var rsi = 0; rsi < state.allRowSels.length; rsi++) {
+        var s = state.allRowSels[rsi];
+        setActiveSafe(s, !!(state.activeRowSel && sameObj(s, state.activeRowSel)));
+      }
+    }
+    function clearRowSelIfActive(selTr) {
+      if (!selTr) return;
+      if (sameObj(state.activeRowSel, selTr)) state.activeRowSel = null;
+      setActiveSafe(selTr, false);
+    }
 
     var swType = tyOf(cs.NOAH.UI.Switcher);
     var rtType = tyOf(UE.RectTransform);
@@ -689,20 +842,100 @@
     var rowNavList = [];
     var scrollViewTr = pt.Find("Scroll View");
     var scrollRect = scrollViewTr ? scrollViewTr.GetComponent(scrollRectType) : null;
+    // Disable native NavigationSnap on our cloned Scroll View so it doesn't fight manual scrolling/layout growth
+    try {
+      if (aliveObj(scrollViewTr) && scrollViewTr.gameObject) {
+        var mbs = scrollViewTr.gameObject.GetComponents(tyOf(UE.MonoBehaviour));
+        if (mbs) {
+          for (var mbi = 0; mbi < mbs.Length; mbi++) {
+            var mb = mbs[mbi];
+            if (mb && mb.GetType && String(mb.GetType().Name) === "NavigationSnap") {
+              mb.enabled = false;
+            }
+          }
+        }
+      }
+    } catch (eNs) { }
     var viewportTr = pt.Find("Scroll View/Viewport");
     var viewportRt = viewportTr ? viewportTr.GetComponent(rtType) : null;
     var contentRt = content ? content.GetComponent(rtType) : null;
+    // Place ScrollbarVertical cleanly at the right edge of Scroll View (prefab has x=-575 behind the rows!)
+    try {
+      var sbFix = scrollRect ? scrollRect.verticalScrollbar : null;
+      if (sbFix && aliveObj(sbFix)) {
+        var sbFixRt = sbFix.GetComponent ? sbFix.GetComponent(rtType) : null;
+        if (sbFixRt) {
+          sbFixRt.anchorMin = new UE.Vector2(1, 0);
+          sbFixRt.anchorMax = new UE.Vector2(1, 1);
+          sbFixRt.pivot = new UE.Vector2(1, 0.5);
+          sbFixRt.anchoredPosition = new UE.Vector2(-4, 0);
+          sbFixRt.sizeDelta = new UE.Vector2(6, -12);
+        }
+      }
+    } catch (eSbFix) { }
+    var contentSpacing = 18;
+    try {
+      var vlg = content ? content.GetComponent(tyOf(UE.UI.VerticalLayoutGroup)) : null;
+      if (vlg && isFinite(Number(vlg.spacing))) contentSpacing = Number(vlg.spacing);
+    } catch (eSp) { }
+    try {
+      if (aliveObj(contentRt)) contentRt.anchoredPosition = new UE.Vector2(contentRt.anchoredPosition.x, 0);
+    } catch (eCp0) { }
 
     var tplRowRt = tplSwitch ? tplSwitch.GetComponent(rtType) : null;
     var tplRowHeight = (tplRowRt && tplRowRt.sizeDelta) ? Number(tplRowRt.sizeDelta.y) || 0 : 0;
 
-    function scrollRowIntoView(rowTr) {
+    function refreshScrollBounds(visCount, resetTop) {
       try {
-        if (!aliveObj(rowTr) || !aliveObj(contentRt) || !aliveObj(viewportRt)) return;
+        if (!aliveObj(contentRt) || !aliveObj(viewportRt)) return;
+        UE.UI.LayoutRebuilder.MarkLayoutForRebuild(contentRt);
+        try { if (UE.Canvas && UE.Canvas.ForceUpdateCanvases) UE.Canvas.ForceUpdateCanvases(); } catch (eCu) { }
         UE.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(contentRt);
         var vpH = Number(viewportRt.rect.height) || 0;
         var ctH = Number(contentRt.rect.height) || 0;
+        var rowH = tplRowHeight > 0 ? tplRowHeight : 65;
+        var expH = visCount > 0 ? (visCount * rowH + Math.max(0, visCount - 1) * contentSpacing) : 0;
+        if (expH > 0 && ctH < expH - 2) {
+          contentRt.sizeDelta = new UE.Vector2(contentRt.sizeDelta.x, expH);
+          ctH = expH;
+        }
+        var maxY = Math.max(0, ctH - vpH);
+        var curY = resetTop ? 0 : (Number(contentRt.anchoredPosition.y) || 0);
+        var clampedY = Math.max(0, Math.min(maxY, curY));
+        contentRt.anchoredPosition = new UE.Vector2(contentRt.anchoredPosition.x, clampedY);
+        if (scrollRect) {
+          if (scrollRect.StopMovement) scrollRect.StopMovement();
+          try { if (typeof scrollRect.Rebuild === "function") scrollRect.Rebuild(UE.UI.CanvasUpdate.PostLayout); } catch (eSr) { }
+          try {
+            if (maxY > 0) {
+              var vnp = 1 - (clampedY / maxY);
+              scrollRect.verticalNormalizedPosition = Math.max(0, Math.min(1, vnp));
+            } else {
+              scrollRect.verticalNormalizedPosition = 1;
+            }
+          } catch (eVn) { }
+        }
+        var sbInfo = "";
+        try {
+          var sb = scrollRect ? scrollRect.verticalScrollbar : null;
+          if (sb && aliveObj(sb)) {
+            var sbRt = sb.GetComponent ? sb.GetComponent(rtType) : null;
+            sbInfo = " sbAct=" + (sb.gameObject.activeSelf ? 1 : 0) + " sbVal=" + Number(sb.value).toFixed(2) + " sbSz=" + Number(sb.size).toFixed(2) + (sbRt ? (" sbX=" + Math.round(sbRt.anchoredPosition.x)) : "");
+          }
+        } catch (eSbI) { }
+        var srW = 0;
+        try { var srRt = scrollViewTr ? scrollViewTr.GetComponent(rtType) : null; if (srRt) srW = Math.round(srRt.rect.width); } catch (eSrW) { }
+        log("scroll vis=" + visCount + " srW=" + srW + " vpW=" + Math.round(viewportRt.rect.width) + " vpH=" + Math.round(vpH) + " ctH=" + Math.round(ctH) + " expH=" + Math.round(expH) + " y=" + Math.round(clampedY) + " maxY=" + Math.round(maxY) + sbInfo);
+      } catch (eSb) { log("refreshScrollBounds EXC " + eSb); }
+    }
+
+    function scrollRowIntoView(rowTr) {
+      try {
+        if (!aliveObj(rowTr) || !aliveObj(contentRt) || !aliveObj(viewportRt)) return;
+        var vpH = Number(viewportRt.rect.height) || 0;
+        var ctH = Number(contentRt.rect.height) || 0;
         if (!(vpH > 0) || ctH <= vpH + 1) return;
+        var maxY = Math.max(0, ctH - vpH);
         var rRt = rowTr.GetComponent(rtType);
         if (!rRt) return;
         var rowTop = -Number(rRt.anchoredPosition.y) - (1 - Number(rRt.pivot.y)) * Number(rRt.rect.height);
@@ -711,10 +944,13 @@
         var pad = 16;
         var nextY = curY;
         if (rowTop - pad < curY) nextY = Math.max(0, rowTop - pad);
-        else if (rowBot + pad > curY + vpH) nextY = Math.min(ctH - vpH, rowBot + pad - vpH);
+        else if (rowBot + pad > curY + vpH) nextY = Math.min(maxY, rowBot + pad - vpH);
         if (Math.abs(nextY - curY) > 0.5) {
           contentRt.anchoredPosition = new UE.Vector2(contentRt.anchoredPosition.x, nextY);
-          if (scrollRect && scrollRect.StopMovement) scrollRect.StopMovement();
+          if (scrollRect) {
+            if (scrollRect.StopMovement) scrollRect.StopMovement();
+            try { scrollRect.verticalNormalizedPosition = Math.max(0, Math.min(1, 1 - (nextY / maxY))); } catch (eVns) { }
+          }
         }
       } catch (eScr) { }
     }
@@ -807,12 +1043,12 @@
         multSlider.minValue = 4;
         multSlider.maxValue = 40;
         multSlider.wholeNumbers = true;
-        var curMult = normalizeJointMult(getOpt("jointMult"));
+        var curMult = normalizeJointMult(getDisplayOpt("jointMult"));
         multSlider.value = Math.round(curMult * 4);
         multSlider.onValueChanged.AddListener(function (tickVal) {
           var outOk = isOutOfBattle();
           if (!outOk) {
-            var curM = normalizeJointMult(getOpt("jointMult"));
+            var curM = normalizeJointMult(getDisplayOpt("jointMult"));
             var lockTick = Math.round(curM * 4);
             try {
               if (typeof multSlider.SetValueWithoutNotify === "function") multSlider.SetValueWithoutNotify(lockTick);
@@ -825,16 +1061,17 @@
           setOpt("jointMult", m);
           setText(multTextVal, formatMultVal(m));
         });
+        registerRowSel(multSelect);
         if (UI && typeof UI.BindSelectEvent === "function") {
           UI.BindSelectEvent(multSlider, function () {
             showDetail(meta.multName, meta.multHint);
-            setActiveSafe(multSelect, true);
+            setSelectedRowVisual(multSelect);
             scrollRowIntoView(multRowGo.transform);
           });
         }
         if (UI && typeof UI.BindDeselectEvent === "function") {
           UI.BindDeselectEvent(multSlider, function () {
-            setActiveSafe(multSelect, false);
+            clearRowSelIfActive(multSelect);
           });
         }
         if (!firstSelect) firstSelect = multSlider.gameObject;
@@ -844,7 +1081,7 @@
         state.multCtrl = {
           sync: function () {
             var outOk = isOutOfBattle();
-            var m = normalizeJointMult(getOpt("jointMult"));
+            var m = normalizeJointMult(getDisplayOpt("jointMult"));
             var targetTick = Math.round(m * 4);
             try { multSlider.interactable = outOk; } catch (eI) { }
             try {
@@ -886,7 +1123,7 @@
         if (UI && typeof UI.BindSwitchEvent === "function") {
           UI.BindSwitchEvent(fbSw, function (idxV) {
             if (!isOutOfBattle()) {
-              var oldIdx = fbVals.indexOf(normalizeJointMult(getOpt("jointMult")));
+              var oldIdx = fbVals.indexOf(normalizeJointMult(getDisplayOpt("jointMult")));
               fbSw.ValueNoSeedCallBack = oldIdx < 0 ? 12 : oldIdx;
               return;
             }
@@ -899,7 +1136,7 @@
         state.multCtrl = {
           sync: function () {
             var outOk = isOutOfBattle();
-            var idxC = fbVals.indexOf(normalizeJointMult(getOpt("jointMult")));
+            var idxC = fbVals.indexOf(normalizeJointMult(getDisplayOpt("jointMult")));
             fbSw.ValueNoSeedCallBack = idxC < 0 ? 12 : idxC;
             try { fbSw.interactable = outOk; } catch (eIf) { }
           }
@@ -917,6 +1154,7 @@
       setText(row.Find("Name"), nameStr);
       var rowSel = row.Find("Select");
       setActiveSafe(rowSel, false);
+      registerRowSel(rowSel);
 
       var swT = null;
       for (var k = 0; k < row.childCount; k++) {
@@ -940,10 +1178,10 @@
         UI.BindSwitchEvent(sw, function (v) { setOpt(key, values[v] || values[0]); });
       }
       if (UI && typeof UI.BindSelectEvent === "function") {
-        UI.BindSelectEvent(sw, function () { showDetail(nameStr, hintStr); setActiveSafe(rowSel, true); scrollRowIntoView(row); });
+        UI.BindSelectEvent(sw, function () { showDetail(nameStr, hintStr); setSelectedRowVisual(rowSel); scrollRowIntoView(row); });
       }
       if (UI && typeof UI.BindDeselectEvent === "function") {
-        UI.BindDeselectEvent(sw, function () { setActiveSafe(rowSel, false); });
+        UI.BindDeselectEvent(sw, function () { clearRowSelIfActive(rowSel); });
       }
       normalizeRowSize(row.gameObject);
       registerNavRow(sw, row);
@@ -964,29 +1202,98 @@
     addSwitcherRow("quickSell", meta.quickSellName, ["off", "on"], meta.quickSellLabels, meta.quickSellHint, false);
     addSwitcherRow("skipHold", meta.skipHoldName, ["off", "on"], meta.skipHoldLabels, meta.skipHoldHint, false);
 
-    // 3) 4 Custom Switch Key rows — using official DashSettings strip + Controller1 ButtonElement1 cell
-    for (var sIdx = 0; sIdx < 4; sIdx++) {
+    // 2b) Squad Size row (2..10, editable outside battle only — same locked pattern as jointMult)
+    (function buildSquadSizeRow() {
+      var szRow = UE.Object.Instantiate(tplSwitch.gameObject, content, false).transform;
+      szRow.name = "CT_squadSize";
+      szRow.SetSiblingIndex(1);
+      szRow.gameObject.SetActive(true);
+      setText(szRow.Find("Name"), meta.sizeName);
+      var szSel = szRow.Find("Select");
+      setActiveSafe(szSel, false);
+      registerRowSel(szSel);
+      var szSwT = null;
+      for (var k = 0; k < szRow.childCount; k++) {
+        var kc = szRow.GetChild(k);
+        if (kc && swType && kc.GetComponent(swType)) { szSwT = kc; break; }
+      }
+      if (!szSwT) return;
+      var szSw = szSwT.GetComponent(swType);
+      var szVals = [], szLabels = [];
+      for (var n = MIN_SQUAD_SIZE; n <= MAX_SQUAD_SIZE; n++) {
+        szVals.push(n);
+        szLabels.push(String(n) + (meta.sizeUnit ? (" " + meta.sizeUnit) : ""));
+      }
+      var szLabelsLocked = szLabels.map(function (lb) { return lb + meta.multLockedSuffix; });
+      function applySzOptions(outOk) {
+        if (!strListType) return;
+        var arr = outOk ? szLabels : szLabelsLocked;
+        var lstS = new strListType();
+        arr.forEach(function (lb) { lstS.Add(lb); });
+        szSw.Options = lstS;
+      }
+      var curOk0 = isOutOfBattle();
+      applySzOptions(curOk0);
+      var curSz0 = normalizeSquadSize(getDisplayOpt("squadSize"));
+      szSw.ValueNoSeedCallBack = Math.max(0, szVals.indexOf(curSz0));
+      if (UI && typeof UI.BindSwitchEvent === "function") {
+        UI.BindSwitchEvent(szSw, function (idxV) {
+          if (!isOutOfBattle()) {
+            var oldIdx = szVals.indexOf(normalizeSquadSize(getDisplayOpt("squadSize")));
+            szSw.ValueNoSeedCallBack = oldIdx < 0 ? 2 : oldIdx;
+            return;
+          }
+          var newSz = szVals[idxV] || DEFAULT_SQUAD_SIZE;
+          setOpt("squadSize", newSz);
+          if (state.refreshNav) state.refreshNav(false);
+        });
+      }
+      if (UI && typeof UI.BindSelectEvent === "function") {
+        UI.BindSelectEvent(szSw, function () { showDetail(meta.sizeName, meta.sizeHint); setSelectedRowVisual(szSel); scrollRowIntoView(szRow); });
+      }
+      if (UI && typeof UI.BindDeselectEvent === "function") {
+        UI.BindDeselectEvent(szSw, function () { clearRowSelIfActive(szSel); });
+      }
+      normalizeRowSize(szRow.gameObject);
+      rowNavList.splice(Math.min(1, rowNavList.length), 0, { sel: szSw, row: szRow });
+      state.sizeCtrl = {
+        sync: function () {
+          var outOk = isOutOfBattle();
+          applySzOptions(outOk);
+          var idxC = szVals.indexOf(normalizeSquadSize(getDisplayOpt("squadSize")));
+          szSw.ValueNoSeedCallBack = idxC < 0 ? 2 : idxC;
+          try { szSw.interactable = outOk; } catch (eIs) { }
+        }
+      };
+    })();
+
+    // 3) Up to MAX_SQUAD_SIZE (10) Custom Switch Key rows — show first squadSize rows
+    for (var sIdx = 0; sIdx < MAX_SQUAD_SIZE; sIdx++) {
       (function (slotIdx) {
         var row = UE.Object.Instantiate(tplSwitch.gameObject, content, false).transform;
         row.name = "CT_key_" + slotIdx;
+        // Keep active during build so Button/Awake/BindSelectEvent initialize identically for slots 0..9;
+        // state.refreshNav(true) immediately hides slots >= squadSize afterwards.
         row.gameObject.SetActive(true);
         var rowTitle = meta.keyPrefix + (slotIdx + 1);
         setText(row.Find("Name"), rowTitle);
         var rowSel = row.Find("Select");
         setActiveSafe(rowSel, false);
+        registerRowSel(rowSel);
 
         var swT = null;
         for (var k = 0; k < row.childCount; k++) {
           var kc = row.GetChild(k);
           if (kc && swType && kc.GetComponent(swType)) { swT = kc; break; }
         }
-        var keysArr = getOpt("customKeys") || DEFAULT_CUSTOM_KEYS;
+        var keysArr = normalizeCustomKeys(getOpt("customKeys"), getOpt("squadKeys"));
         var built = buildKeyCellInRow(
           row,
           swT,
           remapBtnTpl,
           formatKeyLabel(keysArr[slotIdx]),
           function () {
+            setSelectedRowVisual(rowSel);
             if (state.listeningSlot === slotIdx) {
               state.stopListening(false);
               return;
@@ -998,13 +1305,20 @@
             showDetail(rowTitle, meta.keyHint);
             if (state.refreshKeyLabels) state.refreshKeyLabels();
           },
-          function () { showDetail(rowTitle, meta.keyHint); setActiveSafe(rowSel, true); scrollRowIntoView(row); },
-          function () { setActiveSafe(rowSel, false); },
+          function () {
+            showDetail(rowTitle, meta.keyHint);
+            setSelectedRowVisual(rowSel);
+            scrollRowIntoView(row);
+          },
+          function () {
+            clearRowSelIfActive(rowSel);
+          },
           UI
         );
         normalizeRowSize(row.gameObject);
         registerNavRow(built && built.btn, row);
         state.keyRows.push(built);
+        state.keyRowObjs.push(row.gameObject);
       })(sIdx);
     }
 
@@ -1016,6 +1330,7 @@
       setText(row.Find("Name"), meta.resetName);
       var rowSel = row.Find("Select");
       setActiveSafe(rowSel, false);
+      registerRowSel(rowSel);
       var swT = null;
       for (var k = 0; k < row.childCount; k++) {
         var kc = row.GetChild(k);
@@ -1027,8 +1342,12 @@
         remapBtnTpl,
         meta.resetBtn,
         function () {
+          setSelectedRowVisual(rowSel);
           state.stopListening(true);
-          if (isOutOfBattle()) setOpt("jointMult", 4);
+          if (isOutOfBattle()) {
+            setOpt("jointMult", 4);
+            setOpt("squadSize", DEFAULT_SQUAD_SIZE);
+          }
           setOpt("squadHud", "on");
           setOpt("tagSlow", "off");
           setOpt("optMode", "off");
@@ -1039,34 +1358,55 @@
           if (state.syncAll) state.syncAll();
           try { if (AU && AU.PlaySoundUI) AU.PlaySoundUI("sfx_ui_levelup1"); } catch (eAu) { }
         },
-        function () { showDetail(meta.resetName, meta.resetHint); setActiveSafe(rowSel, true); scrollRowIntoView(row); },
-        function () { setActiveSafe(rowSel, false); },
+        function () {
+          showDetail(meta.resetName, meta.resetHint);
+          setSelectedRowVisual(rowSel);
+          scrollRowIntoView(row);
+          log("sel CT_reset");
+        },
+        function () {
+          clearRowSelIfActive(rowSel);
+        },
         UI
       );
       normalizeRowSize(row.gameObject);
       registerNavRow(resetBuilt && resetBuilt.btn, row);
     })();
 
-    // Wire explicit vertical Navigation across all rows so Up/Down never skips over KeyCellBtn rows
-    (function wireRowNavigation() {
+    // Wire explicit vertical Navigation across VISIBLE rows so Up/Down never lands on hidden key rows
+    state.refreshNav = function (resetTop) {
+      var visCount = 0;
       try {
-        for (var ni = 0; ni < rowNavList.length; ni++) {
-          var item = rowNavList[ni];
-          if (!item || !aliveObj(item.sel)) continue;
+        var curSz = normalizeSquadSize(getDisplayOpt("squadSize"));
+        for (var ki = 0; ki < state.keyRowObjs.length; ki++) {
+          if (aliveObj(state.keyRowObjs[ki])) state.keyRowObjs[ki].SetActive(ki < curSz);
+        }
+        var vis = [];
+        for (var vi = 0; vi < rowNavList.length; vi++) {
+          var it = rowNavList[vi];
+          if (!it || !aliveObj(it.sel)) continue;
+          if (it.row && aliveObj(it.row.gameObject) && !it.row.gameObject.activeSelf) continue;
+          vis.push(it);
+        }
+        visCount = vis.length;
+        for (var ni = 0; ni < vis.length; ni++) {
+          var item = vis[ni];
           var nav = item.sel.navigation;
           nav.mode = UE.UI.Navigation.Mode.Explicit;
-          nav.selectOnUp = (ni > 0 && rowNavList[ni - 1]) ? rowNavList[ni - 1].sel : null;
-          nav.selectOnDown = (ni + 1 < rowNavList.length && rowNavList[ni + 1]) ? rowNavList[ni + 1].sel : null;
+          try { nav.wrapAround = false; } catch (eWa) { }
+          nav.selectOnUp = (ni > 0) ? vis[ni - 1].sel : null;
+          nav.selectOnDown = (ni + 1 < vis.length) ? vis[ni + 1].sel : null;
           nav.selectOnLeft = null;
           nav.selectOnRight = null;
           item.sel.navigation = nav;
         }
       } catch (eNav) { log("wireRowNavigation EXC " + eNav); }
-      try { if (aliveObj(contentRt)) UE.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(contentRt); } catch (eRb) { }
-    })();
+      refreshScrollBounds(visCount, !!resetTop);
+    };
+    state.refreshNav(true);
 
     state.refreshKeyLabels = function () {
-      var keysArr = getOpt("customKeys") || DEFAULT_CUSTOM_KEYS;
+      var keysArr = normalizeCustomKeys(getOpt("customKeys"), getOpt("squadKeys"));
       for (var j = 0; j < state.keyRows.length; j++) {
         var kr = state.keyRows[j];
         if (!kr) continue;
@@ -1080,14 +1420,16 @@
       }
     };
 
-    state.syncAll = function () {
+    state.syncAll = function (resetTop) {
       if (state.multCtrl) state.multCtrl.sync();
+      if (state.sizeCtrl) state.sizeCtrl.sync();
       var kList = Object.keys(state.switchers);
       for (var ki = 0; ki < kList.length; ki++) state.switchers[kList[ki]].sync();
+      if (state.refreshNav) state.refreshNav(resetTop);
       state.refreshKeyLabels();
     };
 
-    state.syncAll();
+    state.syncAll(true);
     showDetail(meta.multName, meta.multHint);
 
     var tab = UE.Object.Instantiate(srcTab.gameObject, tabs, false);
@@ -1108,6 +1450,7 @@
         setActiveSafe(sel, on);
         if (!on) {
           if (state.listeningSlot >= 0) state.stopListening(true);
+          setSelectedRowVisual(null);
           return;
         }
         try {
@@ -1115,8 +1458,7 @@
           if (AU && AU.PlaySoundUI) AU.PlaySoundUI("sfx_ui_levelup1");
           if (UI && UI.PlayAllTween) UI.PlayAllTween(tab.transform, "Select");
         } catch (eTab) { }
-        try { state.syncAll(); } catch (eSync) { }
-        try { if (aliveObj(contentRt)) UE.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(contentRt); } catch (eRb2) { }
+        try { state.syncAll(true); } catch (eSync) { }
         try {
           if (aliveObj(firstSelect) && UE.EventSystems && UE.EventSystems.EventSystem && UE.EventSystems.EventSystem.current) {
             UE.EventSystems.EventSystem.current.SetSelectedGameObject(firstSelect);
@@ -1168,7 +1510,7 @@
         var keysArr = normalizeCustomKeys(getOpt("customKeys"), getOpt("squadKeys"));
         var slot = st.listeningSlot;
         var prevCombo = keysArr[slot];
-        for (var j = 0; j < 4; j++) {
+        for (var j = 0; j < MAX_SQUAD_SIZE; j++) {
           if (j !== slot && keysArr[j] === newCombo) {
             keysArr[j] = prevCombo;
           }

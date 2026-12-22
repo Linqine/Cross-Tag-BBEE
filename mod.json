@@ -1,7 +1,7 @@
 {
  "id": "cross-tag",
  "name": "Cross Tag (4-Member Tag Team + HUD)",
- "version": "1.0.1",
+ "version": "1.0.2",
  "author": "engineer-b",
  "description": "Self-contained 4-member local tag-team squad mod for BlazBlue Entropy Effect (Roguelike Mind Training, Squad Tryout, Squad Challenge, Squad BossRush, top-left Squad HUD, custom 4 tag keys, configurable joint multiplier, slow-motion tag toggle, experimental Optimization Mode, and multi-language UI).",
  "gameBuilds": [

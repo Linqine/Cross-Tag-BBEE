@@ -45,7 +45,7 @@
         try {
           var cls = ctx ? String(ctx.BattleJsClass || "") : "";
           var ts = G.__lsTryoutSquad;
-          if (cls.indexOf("BattleTryout") >= 0 && ts && ts.active && ts.fesActors && ts.fesActors.length === 4 && reqObj) {
+          if (cls.indexOf("BattleTryout") >= 0 && ts && ts.active && ts.fesActors && ts.fesActors.length >= 2 && ts.fesActors.length <= 10 && reqObj) {
             var AUmod = req("GamePlay/AvatarUtil");
             var SkinUtil = AUmod && AUmod.SkinUtil;
             var haveHeroes = {};

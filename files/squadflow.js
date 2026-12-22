@@ -124,11 +124,12 @@
       return "Squad Training";
     }
     if (k === "pickTitle") {
-      if (lg === "chs") return "\u8054\u5408\u610f\u8bc6\u8bad\u7ec3 (" + a + "/4) \u00b7 \u8bf7\u9009\u62e9\u7b2c " + a + " \u4f4d\u89d2\u8272";
-      if (lg === "cht") return "\u806f\u5408\u610f\u8b58\u8a13\u7df4 (" + a + "/4) \u00b7 \u8acb\u9078\u64c7\u7b2c " + a + " \u4f4d\u89d2\u8272";
-      if (lg === "jpn") return "\u30c1\u30fc\u30e0\u610f\u8b58\u8a13\u7df4 (" + a + "/4) \u00b7 " + a + "\u4eba\u76ee\u306e\u30ad\u30e3\u30e9\u3092\u9078\u629e";
-      if (lg === "kor") return "\uc2a4\ucf70\ub4dc \uc758\uc2dd \ud6c8\ub828 (" + a + "/4) \u00b7 " + a + "\ubc88\uc9f8 \uce90\ub9ad\ud130 \uc120\ud0dd";
-      return "Squad Training (" + a + "/4) - Select hero #" + a;
+      var sn = getSquadSize();
+      if (lg === "chs") return "\u8054\u5408\u610f\u8bc6\u8bad\u7ec3 (" + a + "/" + sn + ") \u00b7 \u8bf7\u9009\u62e9\u7b2c " + a + " \u4f4d\u89d2\u8272";
+      if (lg === "cht") return "\u806f\u5408\u610f\u8b58\u8a13\u7df4 (" + a + "/" + sn + ") \u00b7 \u8acb\u9078\u64c7\u7b2c " + a + " \u4f4d\u89d2\u8272";
+      if (lg === "jpn") return "\u30c1\u30fc\u30e0\u610f\u8b58\u8a13\u7df4 (" + a + "/" + sn + ") \u00b7 " + a + "\u4eba\u76ee\u306e\u30ad\u30e3\u30e9\u3092\u9078\u629e";
+      if (lg === "kor") return "\uc2a4\ucf70\ub4dc \uc758\uc2dd \ud6c8\ub828 (" + a + "/" + sn + ") \u00b7 " + a + "\ubc88\uc9f8 \uce90\ub9ad\ud130 \uc120\ud0dd";
+      return "Squad Training (" + a + "/" + sn + ") - Select hero #" + a;
     }
     if (k === "slot1") {
       if (lg === "chs") return "1 \u9996\u53d1";
@@ -173,11 +174,12 @@
       return "Confirmed legacy for #" + a + ". Select legacy for #" + (a + 1) + " (" + b + ")";
     }
     if (k === "fesTitleBanner") {
-      if (lg === "chs") return "\u8054\u5408 [" + a + "/4] \u00b7 \u4e3a\u3010" + b + "\u3011\u9009\u62e9\u4f20\u627f\u4f53";
-      if (lg === "cht") return "\u806f\u5408 [" + a + "/4] \u00b7 \u70ba\u3010" + b + "\u3011\u9078\u64c7\u50b3\u627f\u9ad4";
-      if (lg === "jpn") return "\u5408\u540c [" + a + "/4] \u00b7 \u3010" + b + "\u3011\u306e\u7d99\u627f\u4f53\u3092\u9078\u629e";
-      if (lg === "kor") return "\ud569\ub3d9 [" + a + "/4] \u00b7 [" + b + "] \uacc4\uc2b9\uccb4 \uc120\ud0dd";
-      return "Joint [" + a + "/4] - Select Evotypes for " + b;
+      var sn2 = getSquadSize();
+      if (lg === "chs") return "\u8054\u5408 [" + a + "/" + sn2 + "] \u00b7 \u4e3a\u3010" + b + "\u3011\u9009\u62e9\u4f20\u627f\u4f53";
+      if (lg === "cht") return "\u806f\u5408 [" + a + "/" + sn2 + "] \u00b7 \u70ba\u3010" + b + "\u3011\u9078\u64c7\u50b3\u627f\u9ad4";
+      if (lg === "jpn") return "\u5408\u540c [" + a + "/" + sn2 + "] \u00b7 \u3010" + b + "\u3011\u306e\u7d99\u627f\u4f53\u3092\u9078\u629e";
+      if (lg === "kor") return "\ud569\ub3d9 [" + a + "/" + sn2 + "] \u00b7 [" + b + "] \uacc4\uc2b9\uccb4 \uc120\ud0dd";
+      return "Joint [" + a + "/" + sn2 + "] - Select Evotypes for " + b;
     }
     return "";
   }
@@ -794,13 +796,33 @@
     _pickBar = null;
   }
 
+  function getSquadSize() {
+    try {
+      if (typeof G.__lsSquad_getOpt === "function") {
+        var n1 = Math.round(Number(G.__lsSquad_getOpt("squadSize")));
+        if (isFinite(n1) && n1 >= 2 && n1 <= 10) return n1;
+      }
+      if (G.__lsSquadOptsCache && G.__lsSquadOptsCache.slotSquadSizes) {
+        var sl = (typeof G.__lsSquad_getActiveSlot === "function") ? Number(G.__lsSquad_getActiveSlot()) : 0;
+        var sk = sl > 0 ? ("slot:" + sl) : "default";
+        var sv = G.__lsSquadOptsCache.slotSquadSizes[sk];
+        if (sv != null) {
+          var n0 = Math.round(Number(sv));
+          if (isFinite(n0) && n0 >= 2 && n0 <= 10) return n0;
+        }
+      }
+    } catch (e) { }
+    return 4;
+  }
+
   function paintPickBar() {
     if (!_pickBar) return;
-    var step = Math.min(_picked.length + 1, 4);
+    var n = _pickBar.slots ? _pickBar.slots.length : getSquadSize();
+    var step = Math.min(_picked.length + 1, n);
     try {
       _pickBar.title.text = tr("pickTitle", step);
     } catch (eT) { }
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < n; i++) {
       var sl = _pickBar.slots[i];
       if (!sl) continue;
       var id = _picked[i] || 0;
@@ -836,17 +858,25 @@
     var srcTmp = null;
     try { if (G.BB4S5 && G.BB4S5.st && G.BB4S5.st.name) srcTmp = G.BB4S5.st.name; } catch (eF) { }
 
+    var nSlots = getSquadSize();
+    var stepX = nSlots <= 4 ? 104 : Math.max(76, Math.floor(900 / nSlots));
+    var rootW = Math.max(480, nSlots * stepX + 36);
+    var holderW = Math.min(86, stepX - 6);
+    var bSz = nSlots <= 4 ? 64 : (nSlots <= 6 ? 54 : (nSlots <= 8 ? 46 : 42));
+    var mSz = bSz - 8;
+    var wSz = Math.round(bSz * 1.28);
+
     /* Centered at top of the center stage (completely above the center hero's head) */
-    var root = node(parentTr, "LSSquadPickBar", 480, 148);
+    var root = node(parentTr, "LSSquadPickBar", rootW, 148);
     if (!root) return;
     root.anchoredPosition = V2(0, 444);
     try { root.SetAsLastSibling(); } catch (eZ) { }
 
-    var titlePill = node(root, "TitlePill", 420, 32);
+    var titlePill = node(root, "TitlePill", Math.max(420, Math.min(620, rootW - 20)), 32);
     titlePill.anchoredPosition = V2(0, 56);
     solid(titlePill, 0.03, 0.03, 0.06, 0.78);
-    var titleTxtNode = node(titlePill, "TitleTxt", 410, 30);
-    var titleTx = label(titleTxtNode, "", 20, alignCenter(), 410, 30, srcTmp);
+    var titleTxtNode = node(titlePill, "TitleTxt", Math.max(410, Math.min(610, rootW - 30)), 30);
+    var titleTx = label(titleTxtNode, "", 20, alignCenter(), Math.max(410, Math.min(610, rootW - 30)), 30, srcTmp);
     try { if (titleTx) titleTx.color = new UE.Color(1.0, 0.90, 0.58, 1); } catch (eTC) { }
 
     var ity = tyOf(UGUI, "Image", "image");
@@ -855,18 +885,18 @@
     var wsp = whiteSprite();
 
     var slots = [];
-    for (var i = 0; i < 4; i++) {
-      var holder = node(root, "Slot" + i, 86, 100);
-      holder.anchoredPosition = V2((i - 1.5) * 104, -14);
+    for (var i = 0; i < nSlots; i++) {
+      var holder = node(root, "Slot" + i, holderW, 100);
+      holder.anchoredPosition = V2((i - (nSlots - 1) / 2) * stepX, -14);
 
-      /* Outer rotated diamond border (64x64 @ 45deg) */
-      var borderRt = node(holder, "DiamondBorder", 64, 64);
+      /* Outer rotated diamond border */
+      var borderRt = node(holder, "DiamondBorder", bSz, bSz);
       borderRt.anchoredPosition = V2(0, 12);
       try { borderRt.localEulerAngles = V3(0, 0, 45); } catch (eR1) { }
       var borderIm = solid(borderRt, 0.32, 0.34, 0.44, 0.80);
 
-      /* Inner rotated diamond mask (56x56 @ 45deg) */
-      var maskRt = node(borderRt, "DiamondMask", 56, 56);
+      /* Inner rotated diamond mask */
+      var maskRt = node(borderRt, "DiamondMask", mSz, mSz);
       var maskBg = null;
       if (ity && maskRt) {
         maskBg = maskRt.gameObject.AddComponent(ity);
@@ -883,8 +913,8 @@
         } catch (eMk) { }
       }
 
-      /* Counter-rotated portrait container inside the diamond mask (-45deg, 82x82) */
-      var wrapRt = node(maskRt, "HeadWrap", 82, 82);
+      /* Counter-rotated portrait container inside the diamond mask */
+      var wrapRt = node(maskRt, "HeadWrap", wSz, wSz);
       try { wrapRt.localEulerAngles = V3(0, 0, -45); } catch (eR2) { }
 
       var headImg = null, portImg = null;
@@ -1071,7 +1101,7 @@
           _pickedEvosRaw.push(rawArr);
           if (S.pick) { S.pick.evo = null; S.pick.evo2 = null; if (_savedEvos) S.pick.evos = _savedEvos; }
           log("pick slot=" + _picked.length + " id=" + hid + " factors=[" + uidArr.join(",") + "]");
-          if (_picked.length < 4) {
+          if (_picked.length < getSquadSize()) {
             paintPickBar();
             if (typeof origSfx === "function") origSfx("sfx_ui_53");
             _suppressErrSfx = true;
@@ -1172,7 +1202,7 @@
 
           _picked.push(id);
           log("pick slot=" + _picked.length + " id=" + id);
-          if (_picked.length < 4) {
+          if (_picked.length < getSquadSize()) {
             paintPickBar();
             var AU = AudioUtil();
             if (AU && AU.PlaySoundUI) AU.PlaySoundUI("sfx_ui_53");
@@ -1181,8 +1211,9 @@
 
           var ids = _picked.slice();
           var ok = 0;
+          var emptyFac = ids.map(function () { return []; });
           try { ok = num(G.__lsSquad_setRoster(ids, "ui")); } catch (eW) { log("pick write EXC " + es(eW)); }
-          try { if (typeof G.__lsSquad_setFactors === "function") G.__lsSquad_setFactors([[], [], [], []], "ui"); } catch (eWf) { }
+          try { if (typeof G.__lsSquad_setFactors === "function") G.__lsSquad_setFactors(emptyFac, "ui"); } catch (eWf) { }
           log("pick done ids=" + ids.join(",") + " write=" + ok);
 
           if (refCls && this.listHero) {
@@ -1191,7 +1222,7 @@
             }
           }
           dropPickBar();
-          G.__lsSquadStockQueue = { ids: ids, slot: 0, factors: [[], [], [], []] };
+          G.__lsSquadStockQueue = { ids: ids, slot: 0, factors: ids.map(function () { return []; }) };
           G.__lsSquadSelection = { confirmed: true, ids: ids };
           return origConfirm ? origConfirm.apply(this, arguments) : undefined;
         } catch (e) {
@@ -1326,7 +1357,7 @@
       if (origSetTip) {
         FS.prototype.SetFesSelectTip = function () {
           var q = G.__lsSquadStockQueue;
-          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length === 4) {
+          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length >= 2 && q.ids.length <= 10) {
             var curId = q.ids[q.slot] || 0;
             var msg = tr("fesTitleBanner", (q.slot | 0) + 1, heroNameOf(curId));
             try {
@@ -1343,9 +1374,9 @@
       if (origInit) {
         FS.prototype.Init = function () {
           var q = G.__lsSquadStockQueue;
-          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length === 4) {
+          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length >= 2 && q.ids.length <= 10) {
             q.slot = 0;
-            q.factors = [[], [], [], []];
+            q.factors = q.ids.map(function () { return []; });
           }
           return origInit.apply(this, arguments);
         };
@@ -1353,7 +1384,7 @@
       if (origFight) {
         FS.prototype.OnFightClick = async function () {
           var q = G.__lsSquadStockQueue;
-          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length === 4) {
+          if (!isReduxSelectActive() && G.__lsSquadIntent === 1 && q && q.ids && q.ids.length >= 2 && q.ids.length <= 10) {
             try {
               var DBM = req("DataBinding");
               var DB = DBM && DBM.DB;
@@ -1365,7 +1396,7 @@
                 });
               }
               q.factors[q.slot] = uids;
-              if (q.slot < 3) {
+              if (q.slot < q.ids.length - 1) {
                 q.slot++;
                 var nextId = q.ids[q.slot];
                 try { if (td && td.factors) td.factors.clear(); } catch (eC) { }
@@ -1467,7 +1498,7 @@
                 if (AU && AU.PlaySoundUI) AU.PlaySoundUI("sfx_ui_53");
                 return;
               }
-              /* Slot 4 confirmed: persist all 4 factor sets, then restore Slot 1's seed + factors into DB.TeamData before BreedDungeonEnter */
+              /* Final slot confirmed: persist all member factor sets, then restore Slot 1's seed + factors into DB.TeamData before BreedDungeonEnter */
               try { if (typeof G.__lsSquad_setFactors === "function") G.__lsSquad_setFactors(q.factors, "ui"); } catch (eSf) { }
               G.__lsSquadSelection = { confirmed: true, ids: q.ids.slice(), factors: q.factors.slice() };
               try {
