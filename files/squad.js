@@ -150,7 +150,34 @@
   /* 0.6.5: roster comes from a file the squad-select UI writes; hardcoded ROSTER is the fallback
    * and the padding pool.  Read once per battle (roster build) and cached in S.cfgIds. */
   var CFG_PATH = resolveLocalFile("local_only/squad_select.json", "local_squad_select.json");
-  var DEFAULT_IDS = [100101, 100201, 100301, 101101];
+  var MIN_SQUAD_SIZE = 2, MAX_SQUAD_SIZE = 10, DEFAULT_SQUAD_SIZE = 4;
+  var DEFAULT_IDS = [100101, 100201, 100301, 101101, 100401, 100501, 101401, 101801, 102201, 102501];
+  function normalizeSquadSize(v) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n) || n < MIN_SQUAD_SIZE) return DEFAULT_SQUAD_SIZE;
+    if (n > MAX_SQUAD_SIZE) return MAX_SQUAD_SIZE;
+    return n;
+  }
+  function isValidSquadLen(n) {
+    return n >= MIN_SQUAD_SIZE && n <= MAX_SQUAD_SIZE;
+  }
+  function configuredSquadSize() {
+    try {
+      var cache = loadOptsCache();
+      var sk = activeSlotKey(activeArchiveSlot());
+      if (cache.slotSquadSizes && cache.slotSquadSizes[sk] != null) {
+        return normalizeSquadSize(cache.slotSquadSizes[sk]);
+      }
+      return DEFAULT_SQUAD_SIZE;
+    } catch (e) { return DEFAULT_SQUAD_SIZE; }
+  }
+  function targetSquadSize() {
+    var extSq = activeExternalSquad();
+    if (extSq && Array.isArray(extSq.ids) && isValidSquadLen(extSq.ids.length)) return extSq.ids.length;
+    if (typeof S.runSquadSize === "number" && isValidSquadLen(S.runSquadSize)) return S.runSquadSize;
+    if (S.slRestoredIds && S.cfgIds && isValidSquadLen(S.cfgIds.length)) return S.cfgIds.length;
+    return configuredSquadSize();
+  }
 
   /* OPTION A (captain, t10): this mod is mutually exclusive with local-switch, so it must not
    * depend on it.  We announce ownership through a global that local-switch >= 0.62.2 reads
@@ -207,7 +234,7 @@
     }
   }
   function rosterKey() {
-    try { var rk0 = (S.cfgIds && S.cfgIds.length === 4) ? S.cfgIds : ROSTER.map(function (x) { return x.id; }); return rk0.join(","); } catch (e) { return "?"; }
+    try { var rk0 = (S.cfgIds && isValidSquadLen(S.cfgIds.length)) ? S.cfgIds : ROSTER.map(function (x) { return x.id; }); return rk0.join(","); } catch (e) { return "?"; }
   }
   /* 0.4.28: combo lifecycle bridge.  combo.js is a sibling module that may not be enabled, so
    * every call is optional and never throws into the squad's own path. */
@@ -218,8 +245,38 @@
     try { c.finish(reason); return true; } catch (eCf) { log("combo finish EXC " + reason + " " + eCf); return false; }
   }
 
+  var __LOG_BUF = [];
+  var __LOG_LAST_FLUSH = 0;
+  var __LOG_ROT_DONE = 0;
+  var __LOG_URGENT_RE = /(EXC|VIOLATION|fail|err=|die |die2:|battle changed|room=|revive|perf spike|boot|fatal|crash|EXCEPTION|throw|same-run keep)/;
+  function flushLog(force) {
+    if (!__LOG_BUF.length) return;
+    var now = 0;
+    try { now = nowMs(); } catch (eN) { now = 0; }
+    if (!force && __LOG_BUF.length < 64 && now > 0 && __LOG_LAST_FLUSH > 0 && (now - __LOG_LAST_FLUSH) < 250) return;
+    var chunk = __LOG_BUF.join("");
+    __LOG_BUF.length = 0;
+    __LOG_LAST_FLUSH = now;
+    try {
+      if (!__LOG_ROT_DONE) {
+        __LOG_ROT_DONE = 1;
+        try {
+          var fi = new CS.System.IO.FileInfo(LOGP);
+          if (fi && fi.Exists && fi.Length > 2097152) {
+            var prev = LOGP + ".prev";
+            try { if (CS.System.IO.File.Exists(prev)) CS.System.IO.File.Delete(prev); } catch (eDel) { }
+            CS.System.IO.File.Move(LOGP, prev);
+          }
+        } catch (eRot) { }
+      }
+      CS.System.IO.File.AppendAllText(LOGP, chunk);
+    } catch (e) { }
+  }
   function log(m) {
-    try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " squad: " + m + "\n"); } catch (e) { }
+    try { S.__logWrites = (S.__logWrites || 0) + 1; } catch (eC) { }
+    var s = String(m);
+    __LOG_BUF.push(new Date().toISOString() + " squad: " + s + "\n");
+    if (__LOG_BUF.length >= 64 || __LOG_URGENT_RE.test(s)) flushLog(true);
   }
   function ptr(o) { try { return "0x" + o.Pointer.ToString("X"); } catch (e) { return "?"; } }
   function num(v) { try { return Number(v); } catch (e) { return -1; } }
@@ -469,36 +526,40 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { var hc = heroConf(id); if (!hc) return 0; if (!logicResOf(hc)) return 0; return 1; } catch (eHO) { return 0; }
   }
   function squadCfg() {
-    if (S.cfgIds && S.cfgIds.length === 4) return S.cfgIds;
+    var wantN = targetSquadSize();
+    if (S.cfgIds && S.cfgIds.length === wantN) return S.cfgIds;
     var ids = null, src = "default", why = "no-file";
     var txt = cfgFileText();
     if (txt) {
       try {
         var o = JSON.parse(String(txt));
         var arr = o && o.members;
-        if (arr && arr.length === 4) { ids = []; for (var i0 = 0; i0 < 4; i0++) ids.push(num(arr[i0])); src = "file"; why = "ok"; }
-        else why = "bad-shape";
+        if (arr && isValidSquadLen(arr.length)) {
+          ids = [];
+          for (var i0 = 0; i0 < arr.length; i0++) ids.push(num(arr[i0]));
+          src = "file"; why = "ok";
+        } else why = "bad-shape";
       } catch (eP) { why = "parse-exc"; }
     }
-    if (!ids) ids = DEFAULT_IDS.slice();
+    if (!ids) ids = DEFAULT_IDS.slice(0, wantN);
     else {
       var picked = [], seen = {};
-      for (var k0 = 0; k0 < ids.length; k0++) {
+      for (var k0 = 0; k0 < ids.length && picked.length < wantN; k0++) {
         var id0 = ids[k0];
         if (!id0 || seen[id0]) continue;
         if (!cfgHeroOk(id0)) { log("squad cfg skip id=" + id0 + " reason=no-hero"); continue; }
         seen[id0] = 1; picked.push(id0);
       }
-      for (var d0 = 0; picked.length < 4 && d0 < DEFAULT_IDS.length; d0++) {
+      for (var d0 = 0; picked.length < wantN && d0 < DEFAULT_IDS.length; d0++) {
         var pd = DEFAULT_IDS[d0];
         if (seen[pd]) continue;
         seen[pd] = 1; picked.push(pd); log("squad cfg pad id=" + pd);
       }
-      if (picked.length !== 4) { log("squad cfg fallback ids=" + ids.join(",") + " reason=pad-short"); picked = DEFAULT_IDS.slice(); src = "default"; why = "pad-short"; }
+      if (picked.length !== wantN) { log("squad cfg fallback ids=" + ids.join(",") + " reason=pad-short"); picked = DEFAULT_IDS.slice(0, wantN); src = "default"; why = "pad-short"; }
       ids = picked;
     }
     S.cfgIds = ids;
-    log("squad cfg src=" + src + " ids=" + ids.join(",") + " reason=" + why);
+    log("squad cfg src=" + src + " n=" + wantN + " ids=" + ids.join(",") + " reason=" + why);
     return ids;
   }
   function cfgDefs() {
@@ -566,10 +627,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   /* preset order = [gameHero] + cfg-dedup (gameHero wins slot 1; kept unless SL restored exact order). */
   function presetIds() {
     var extSq = activeExternalSquad();
-    if (extSq && Array.isArray(extSq.ids) && extSq.ids.length === 4) {
-      var tsOut = extSq.ids.slice(0, 4).map(num);
+    if (extSq && Array.isArray(extSq.ids) && isValidSquadLen(extSq.ids.length)) {
+      var tsOut = extSq.ids.slice(0, MAX_SQUAD_SIZE).map(num);
       var extTag = isBossRushSquad() ? "bossrush" : (isChallengeSquad() ? "challenge" : "tryout");
-      log("squad flow " + extTag + " preset order=" + tsOut.join(","));
+      S.runSquadSize = tsOut.length;
+      log("squad flow " + extTag + " preset n=" + tsOut.length + " order=" + tsOut.join(","));
       S.presetIds = tsOut;
       return tsOut;
     }
@@ -578,24 +640,28 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var srKeep = null;
     try {
       var curDunP = currentRunDungeon();
-      if (S.sameRunKeep && curDunP && S.sameRunKeep.dun === curDunP && Array.isArray(S.sameRunKeep.ids) && S.sameRunKeep.ids.length === 4) {
+      if (S.sameRunKeep && curDunP && S.sameRunKeep.dun === curDunP && Array.isArray(S.sameRunKeep.ids) && isValidSquadLen(S.sameRunKeep.ids.length)) {
         srKeep = S.sameRunKeep;
         ids = srKeep.ids.slice();
       }
     } catch (eSrK) { }
-    var keepOrder = !!((srKeep || S.slRestoredIds) && ids.length === 4 && gid > 0 && ids.indexOf(gid) >= 0);
+    var wantN = (srKeep && isValidSquadLen(srKeep.ids.length))
+      ? srKeep.ids.length
+      : (S.slRestoredIds && isValidSquadLen(ids.length) ? ids.length : targetSquadSize());
+    var keepOrder = !!((srKeep || S.slRestoredIds) && isValidSquadLen(ids.length) && gid > 0 && ids.indexOf(gid) >= 0);
     if (gid > 0 && !keepOrder) {
       src = "game";
       for (i5 = 0; i5 < ids.length; i5++) { if (num(ids[i5]) === gid) { dedup = 1; break; } }
       out.push(gid);
-      for (i5 = 0; i5 < ids.length && out.length < 4; i5++) { if (num(ids[i5]) !== gid) out.push(num(ids[i5])); }
+      for (i5 = 0; i5 < ids.length && out.length < wantN; i5++) { if (num(ids[i5]) !== gid) out.push(num(ids[i5])); }
     } else {
       if (srKeep && keepOrder) src = "same-run-keep";
       else if (keepOrder) src = "sl-keep";
-      for (i5 = 0; i5 < ids.length && out.length < 4; i5++) { out.push(num(ids[i5])); }
+      for (i5 = 0; i5 < ids.length && out.length < wantN; i5++) { out.push(num(ids[i5])); }
     }
-    for (i5 = 0; i5 < DEFAULT_IDS.length && out.length < 4; i5++) { if (out.indexOf(DEFAULT_IDS[i5]) < 0) out.push(DEFAULT_IDS[i5]); }
-    log("squad flow preset slot1=" + (out[0] | 0) + " src=" + src + " dedup=" + dedup + " order=" + out.join(","));
+    for (i5 = 0; i5 < DEFAULT_IDS.length && out.length < wantN; i5++) { if (out.indexOf(DEFAULT_IDS[i5]) < 0) out.push(DEFAULT_IDS[i5]); }
+    S.runSquadSize = out.length;
+    log("squad flow preset slot1=" + (out[0] | 0) + " n=" + out.length + " src=" + src + " dedup=" + dedup + " order=" + out.join(","));
     S.presetIds = out;
     return out;
   }
@@ -640,9 +706,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (e) { return null; }
   }
   function normalizeFactorsArr(arr) {
-    var out = [[], [], [], []];
+    var len = (arr && arr.length > 0) ? Math.min(MAX_SQUAD_SIZE, Math.max(4, arr.length)) : 4;
+    var out = [];
+    for (var fi = 0; fi < len; fi++) out.push([]);
     if (!arr) return out;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < arr.length && i < len; i++) {
       var row = arr[i];
       if (!row || !row.length) continue;
       for (var j = 0; j < row.length && out[i].length < 2; j++) {
@@ -726,7 +794,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return 0;
   }
   function matchActiveRunCandidate(ar, p, mode) {
-    if (!ar || ar.active !== 1 || !ar.ids || ar.ids.length !== 4 || !p) return false;
+    if (!ar || ar.active !== 1 || !ar.ids || !isValidSquadLen(ar.ids.length) || !p) return false;
     var aidInIds = (p.aid > 0 && ar.ids.indexOf(p.aid) >= 0);
     var sdOk = (num(ar.sd) === 0 || p.sd === 0 || p.sd === num(ar.sd));
     var arUids = [];
@@ -802,23 +870,26 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return { ar: matches[0].ar, fromCrossSlot: matches[0].fromCrossSlot };
   }
   function getSquadFactors() {
-    if (G.__lsSquadFactors && G.__lsSquadFactors.length === 4) return normalizeFactorsArr(G.__lsSquadFactors);
+    if (G.__lsSquadFactors && isValidSquadLen(G.__lsSquadFactors.length)) return normalizeFactorsArr(G.__lsSquadFactors);
     try {
       var o = cfgFileObj();
       var ar = resolveCurrentSlotActiveRun(o);
-      if (ar && ar.factors && ar.factors.length === 4) {
+      if (ar && ar.factors && isValidSquadLen(ar.factors.length)) {
         return normalizeFactorsArr(ar.factors);
       }
-      if (o && o.factors && o.factors.length === 4) return normalizeFactorsArr(o.factors);
+      if (o && o.factors && isValidSquadLen(o.factors.length)) return normalizeFactorsArr(o.factors);
     } catch (eF) { }
-    return [[], [], [], []];
+    return normalizeFactorsArr(null);
   }
   function memberFactorUids(slot) {
     var all = getSquadFactors();
-    return (slot >= 0 && slot < 4 && all[slot]) ? all[slot] : [];
+    return (slot >= 0 && slot < all.length && all[slot]) ? all[slot] : [];
   }
   G.__lsSquad_getFactors = getSquadFactors;
-  var DEFAULT_CUSTOM_KEYS = ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"];
+  var DEFAULT_CUSTOM_KEYS = [
+    "Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4", "Alt+Alpha5",
+    "Alt+Alpha6", "Alt+Alpha7", "Alt+Alpha8", "Alt+Alpha9", "Alt+Alpha0"
+  ];
   var LEGACY_SCHEME_KEYS = {
     alt1234: ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"],
     num14: ["Keypad1", "Keypad2", "Keypad3", "Keypad4"],
@@ -836,11 +907,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (typeof arr === "string") {
       try { arr = JSON.parse(arr); } catch (eJk) { arr = null; }
     }
-    var base = LEGACY_SCHEME_KEYS[legacyScheme] || DEFAULT_CUSTOM_KEYS;
-    if (!Array.isArray(arr) || arr.length !== 4) return base.slice();
+    var base = DEFAULT_CUSTOM_KEYS.slice();
+    var leg = LEGACY_SCHEME_KEYS[legacyScheme];
+    if (Array.isArray(leg)) {
+      for (var li = 0; li < leg.length && li < MAX_SQUAD_SIZE; li++) base[li] = leg[li];
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return base;
     var out = [];
-    for (var i = 0; i < 4; i++) {
-      var s = (arr[i] != null) ? String(arr[i]).trim() : "";
+    for (var i = 0; i < MAX_SQUAD_SIZE; i++) {
+      var s = (i < arr.length && arr[i] != null) ? String(arr[i]).trim() : "";
       out.push(s || base[i]);
     }
     return out;
@@ -850,12 +925,16 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       S.cfgOpts = G.__lsSquadOptsCache;
       if (S.cfgOpts.jointMult == null) S.cfgOpts.jointMult = 4;
       else S.cfgOpts.jointMult = normalizeJointMult(S.cfgOpts.jointMult);
+      if (S.cfgOpts.squadSize == null) S.cfgOpts.squadSize = DEFAULT_SQUAD_SIZE;
+      else S.cfgOpts.squadSize = normalizeSquadSize(S.cfgOpts.squadSize);
+      if (!S.cfgOpts.slotSquadSizes || typeof S.cfgOpts.slotSquadSizes !== "object") S.cfgOpts.slotSquadSizes = {};
+      if (!S.cfgOpts.slotJointMults || typeof S.cfgOpts.slotJointMults !== "object") S.cfgOpts.slotJointMults = {};
       if (!S.cfgOpts.squadHud) S.cfgOpts.squadHud = "on";
       if (!S.cfgOpts.optMode) S.cfgOpts.optMode = "off";
       if (!S.cfgOpts.quickSell) S.cfgOpts.quickSell = "off";
       if (!S.cfgOpts.skipHold) S.cfgOpts.skipHold = "off";
-      if (!Array.isArray(S.cfgOpts.customKeys) || S.cfgOpts.customKeys.length !== 4) {
-        S.cfgOpts.customKeys = normalizeCustomKeys(null, S.cfgOpts.squadKeys);
+      if (!Array.isArray(S.cfgOpts.customKeys) || S.cfgOpts.customKeys.length < MAX_SQUAD_SIZE) {
+        S.cfgOpts.customKeys = normalizeCustomKeys(S.cfgOpts.customKeys, S.cfgOpts.squadKeys);
       }
       return S.cfgOpts;
     }
@@ -872,12 +951,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       quickSell: "off",
       skipHold: "off",
       jointMult: 4,
+      squadSize: DEFAULT_SQUAD_SIZE,
+      slotSquadSizes: {},
+      slotJointMults: {},
       squadHud: "on"
     };
     try {
       var o = cfgFileObj();
       if (o && o.squadKeys) S.cfgOpts.squadKeys = String(o.squadKeys);
-      if (o && Array.isArray(o.customKeys) && o.customKeys.length === 4) {
+      if (o && Array.isArray(o.customKeys) && o.customKeys.length >= 4) {
         S.cfgOpts.customKeys = normalizeCustomKeys(o.customKeys, S.cfgOpts.squadKeys);
         S.cfgOpts.customKeysExplicit = true;
       } else {
@@ -888,14 +970,43 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (o && o.quickSell) S.cfgOpts.quickSell = (String(o.quickSell) === "on") ? "on" : "off";
       if (o && o.skipHold) S.cfgOpts.skipHold = (String(o.skipHold) === "on") ? "on" : "off";
       if (o && o.jointMult != null) S.cfgOpts.jointMult = normalizeJointMult(o.jointMult);
+      if (o && o.squadSize != null) S.cfgOpts.squadSize = normalizeSquadSize(o.squadSize);
+      if (o && o.slotSquadSizes && typeof o.slotSquadSizes === "object") {
+        var ssk = Object.keys(o.slotSquadSizes);
+        for (var si = 0; si < ssk.length; si++) {
+          S.cfgOpts.slotSquadSizes[ssk[si]] = normalizeSquadSize(o.slotSquadSizes[ssk[si]]);
+        }
+      }
+      if (o && o.slotJointMults && typeof o.slotJointMults === "object") {
+        var smk = Object.keys(o.slotJointMults);
+        for (var mi = 0; mi < smk.length; mi++) {
+          S.cfgOpts.slotJointMults[smk[mi]] = normalizeJointMult(o.slotJointMults[smk[mi]]);
+        }
+      }
       if (o && o.squadHud) S.cfgOpts.squadHud = (String(o.squadHud) === "off") ? "off" : "on";
     } catch (eO) { }
     G.__lsSquadOptsCache = S.cfgOpts;
     return S.cfgOpts;
   }
   function jointMult() {
-    return normalizeJointMult(loadOptsCache().jointMult);
+    var cache = loadOptsCache();
+    var sk = activeSlotKey(activeArchiveSlot());
+    if (cache.slotJointMults && cache.slotJointMults[sk] != null) {
+      return normalizeJointMult(cache.slotJointMults[sk]);
+    }
+    return normalizeJointMult(cache.jointMult);
   }
+  G.__lsSquad_getActiveSlot = function () { return activeArchiveSlot(); };
+  G.__lsSquad_getRunInfo = function () {
+    return {
+      slot: activeArchiveSlot(),
+      inRun: !!(S.members && S.members.length > 0),
+      runSquadSize: (typeof S.runSquadSize === "number" && isValidSquadLen(S.runSquadSize)) ? S.runSquadSize : 0,
+      runJointMult: (typeof S.runJointMult === "number" && isFinite(S.runJointMult) && S.runJointMult >= 1 && S.runJointMult <= 10) ? S.runJointMult : 0,
+      squadSize: configuredSquadSize(),
+      jointMult: jointMult()
+    };
+  };
   function effectiveJointMult() {
     if (typeof S.runJointMult === "number" && isFinite(S.runJointMult) && S.runJointMult >= 1 && S.runJointMult <= 10) {
       return S.runJointMult;
@@ -916,9 +1027,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   function quarterSkipPointCount(val) {
     var v = Number(val) || 0;
     if (!(v > 0)) return v;
-    return Math.max(1, Math.round(v / 4));
+    var n = (S.members && isValidSquadLen(S.members.length)) ? S.members.length : targetSquadSize();
+    n = normalizeSquadSize(n);
+    return Math.max(1, Math.ceil(v / n));
   }
   G.__lsSquad_getOpt = function (key) {
+    if (key === "squadSize") return configuredSquadSize();
+    if (key === "jointMult") return jointMult();
     var cache = loadOptsCache();
     return key ? cache[key] : cache;
   };
@@ -927,11 +1042,29 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try {
       var cache = loadOptsCache();
       var cur = cfgFileObj() || {};
+      var curSlot = activeArchiveSlot();
+      var sk = activeSlotKey(curSlot);
       var stored;
       if (key === "jointMult") {
         stored = normalizeJointMult(val);
-        cache.jointMult = stored;
-        cur.jointMult = stored;
+        if (curSlot > 0) {
+          cache.slotJointMults[sk] = stored;
+          if (!cur.slotJointMults || typeof cur.slotJointMults !== "object") cur.slotJointMults = {};
+          cur.slotJointMults[sk] = stored;
+        } else {
+          cache.jointMult = stored;
+          cur.jointMult = stored;
+        }
+      } else if (key === "squadSize") {
+        stored = normalizeSquadSize(val);
+        if (curSlot > 0) {
+          cache.slotSquadSizes[sk] = stored;
+          if (!cur.slotSquadSizes || typeof cur.slotSquadSizes !== "object") cur.slotSquadSizes = {};
+          cur.slotSquadSizes[sk] = stored;
+        } else {
+          cache.squadSize = stored;
+          cur.squadSize = stored;
+        }
       } else if (key === "customKeys") {
         stored = normalizeCustomKeys(val, cache.squadKeys);
         cache.customKeys = stored;
@@ -968,7 +1101,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       G.__lsSquadOptsCache = cache;
       cur.updatedAt = new Date().toISOString();
       cfgWriteObj(cur);
-      log("squad opt set " + key + "=" + (Array.isArray(stored) ? JSON.stringify(stored) : stored) + " by=" + (by || "ui"));
+      log("squad opt set " + key + "=" + (Array.isArray(stored) ? JSON.stringify(stored) : stored) + ((key === "squadSize" || key === "jointMult") ? (" slot=" + curSlot) : "") + " by=" + (by || "ui"));
       return 1;
     } catch (eWo) { log("squad opt write EXC " + eWo); return 0; }
   };
@@ -1540,7 +1673,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var curSlot = activeArchiveSlot();
     var slotKey = activeSlotKey(curSlot);
     if (!o.activeRuns || typeof o.activeRuns !== "object") o.activeRuns = {};
-    var useIds = (ids && ids.length === 4) ? ids.slice() : ((o.members && o.members.length === 4) ? o.members.slice() : DEFAULT_IDS.slice());
+    var useIds = (ids && isValidSquadLen(ids.length)) ? ids.slice() : ((o.members && isValidSquadLen(o.members.length)) ? o.members.slice() : DEFAULT_IDS.slice(0, targetSquadSize()));
     o.members = useIds;
     var prevAr = (o.activeRuns[slotKey] && o.activeRuns[slotKey].active === 1)
       ? o.activeRuns[slotKey]
@@ -1573,6 +1706,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var mdFinal = mdMap || (prevAr && prevAr.memberData) || null;
     cps[cpKey] = {
       sig: p.sig, ts: p.ts, sd: p.sd, fuid: stableFuid, memberUids: allMemberUids, did: p.did, aid: p.aid, rk: rk,
+      jointMult: effectiveJointMult(),
       factors: useFactors, sharedRes: srFinal, memberData: mdFinal, at: nowIso
     };
     cpOrder.push(cpKey);
@@ -1639,6 +1773,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     S.dpFailSafe = {}; S.dpLiftTracker = {};
     S.sharedRes = null;
     S.runJointMult = 0;
+    S.runSquadSize = 0;
     S.scaledMonsters = {};
     S.potRunBid = null; S.runTicket = (S.runTicket | 0) + 1;
     G.__lsPotOwnById = {}; G.__lsPotOwn = {};
@@ -2036,9 +2171,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   G.__lsSquad_setRoster = function (ids, by) {
     var who = by || "ui";
     try {
-      if (!ids || ids.length !== 4) { log("squad cfg write skip by=" + who + " reason=bad-len"); return 0; }
+      if (!ids || !isValidSquadLen(ids.length)) { log("squad cfg write skip by=" + who + " reason=bad-len"); return 0; }
       var out = [], seen = {};
-      for (var i2 = 0; i2 < 4; i2++) {
+      for (var i2 = 0; i2 < ids.length; i2++) {
         var id = num(ids[i2]);
         if (!id || seen[id]) { log("squad cfg write skip by=" + who + " reason=dup-or-empty id=" + id); return 0; }
         if (!cfgHeroOk(id)) { log("squad cfg write skip by=" + who + " reason=no-hero id=" + id); return 0; }
@@ -2624,7 +2759,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return killed;
   }
 
-  function scaleMonsterHp4x(player, battle) {
+  function scaleMonsterHp4x(player, battle, opts) {
     try {
       if (!(isJointBreedSquad() || isChallengeSquad() || isBossRushSquad()) || !player || player.IsMonster !== true || player.__lsHpScaled4x) return false;
       S.scaledMonsters = S.scaledMonsters || {};
@@ -2640,6 +2775,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var curMax = fp(attr.OriAttr.get_Item(1));
       if (!(curMax > 10)) return false;
       var jm = effectiveJointMult();
+      if (!(jm > 1)) return false;
+      var preserve = !!(opts && opts.preserveRatio);
+      var oldHp = 0, oldMaxHp = 0;
+      if (preserve) {
+        try { oldHp = fp(attr.HP); oldMaxHp = fp(attr.MaxHp); } catch (eOh) { oldHp = 0; oldMaxHp = 0; }
+        if (oldMaxHp > 0 && oldHp <= 0) return false;
+      }
       attr.OriAttr.set_Item(1, toFp(curMax * jm));
       var curAdd = 0, scaledAdd = 0;
       try {
@@ -2651,13 +2793,38 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       } catch (eAdd) { }
       try { if (typeof attr.UpdateCachedAttr === "function") attr.UpdateCachedAttr(); } catch (eU) { }
       try { if (player.BuffMgr && typeof player.BuffMgr.RefreshBuffAttrForce === "function") player.BuffMgr.RefreshBuffAttrForce(); } catch (eB) { }
-      try { if (typeof attr.SetHPToMax === "function") attr.SetHPToMax(); } catch (eH) { }
+      if (preserve && oldMaxHp > 0 && oldHp > 0 && typeof attr.SetHP === "function") {
+        var newMaxHp = 0;
+        try { newMaxHp = fp(attr.MaxHp); } catch (eNm) { newMaxHp = 0; }
+        if (newMaxHp > 0) {
+          var ratio = Math.max(0, Math.min(1, oldHp / oldMaxHp));
+          try { attr.SetHP(f2(Math.max(1, Math.min(newMaxHp, ratio * newMaxHp)))); } catch (eSh) { }
+        }
+      } else {
+        try { if (typeof attr.SetHPToMax === "function") attr.SetHPToMax(); } catch (eH) { }
+      }
       player.__lsHpScaled4x = 1;
       if (pKey && pKey !== "?") S.scaledMonsters[pKey] = 1;
       if (mUid > 0) S.scaledMonsters["u:" + mUid] = 1;
-      log("monster hp scaled id=" + idOf(player) + " uid=" + mUid + " ptr=" + (pKey || "?") + " max=" + curMax.toFixed(0) + "->" + (curMax * jm).toFixed(0) + " mult=" + jm);
+      log("monster hp scaled id=" + idOf(player) + " uid=" + mUid + " ptr=" + (pKey || "?") + " max=" + curMax.toFixed(0) + "->" + (curMax * jm).toFixed(0) + " mult=" + jm + (opts && opts.why ? (" why=" + opts.why) : ""));
       return true;
     } catch (e) { return false; }
+  }
+  function scaleExistingMonstersIfNeeded(battle) {
+    try {
+      if (!battle || !(isJointBreedSquad() || isChallengeSquad() || isBossRushSquad())) return 0;
+      if (!(effectiveJointMult() > 1)) return 0;
+      var mgr = battle.PlayerObjMgr;
+      var list = mgr && mgr.ActorList;
+      if (!list || !(num(list.Count) > 0)) return 0;
+      var nScaled = 0;
+      for (var i = 0; i < num(list.Count); i++) {
+        var en = list.get_Item(i);
+        if (!en || en.IsMonster !== true || en.__lsHpScaled4x) continue;
+        if (scaleMonsterHp4x(en, battle, { preserveRatio: true, why: "rescue-scan" })) nScaled++;
+      }
+      return nScaled;
+    } catch (eSc) { return 0; }
   }
 
   function syncMemberLiveHpRatioToFes(m) {
@@ -2937,10 +3104,22 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var FA = FAUtil();
     if (!FA || typeof FA.RecoverySpecifyAttr !== "function") return 0;
     var allowDeath = !!(opts && opts.allowDeath);
+    var reviveDead = !!(opts && opts.reviveDead);
+    var hasPosHeal = false;
+    for (var hi = 0; hi < heals.length; hi++) {
+      if ((Number(heals[hi].val) || 0) > 0) { hasPosHeal = true; break; }
+    }
     var count = 0;
     for (var i = 0; i < S.members.length; i++) {
       var m = S.members[i];
-      if (!m || m.idx === S.active || m.dead || !m.fesActor) continue;
+      if (!m || m.idx === S.active || !m.fesActor) continue;
+      if (m.dead) {
+        if (!reviveDead || !hasPosHeal) continue;
+        try {
+          if (!reviveAtOneHp(m)) continue;
+          log("rest heal revived slot=" + m.idx + " id=" + m.id + " why=" + (why || "-"));
+        } catch (eRvR) { continue; }
+      }
       syncMemberLiveHpRatioToFes(m);
       var preRatio = 1;
       try { if (FA.GetFesActorAttrByType) preRatio = Math.max(0, Math.min(1, Number(FA.GetFesActorAttrByType(m.fesActor, 5, true)))); } catch (ePr0) { preRatio = 1; }
@@ -3439,7 +3618,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
 
     S.victoryLineup = 1;
+    var addedUltraActors = [];
     try {
+      var ultraKill = captureUltraKillBuff(allActors) || S.ultraKillVictory || null;
       if (placed.length > 0) {
         for (var si = 0; si < placed.length; si++) {
           summonBenchedMemberForVictory(battle, placed[si]);
@@ -3447,6 +3628,24 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         log("victory lineup summoned count=" + placed.length + " slots=" + placed.map(function (p) { return p.m.idx + "@" + p.x; }).join(","));
         var bornOk = await delayFn(o.bornMs !== undefined ? o.bornMs : 550);
         if (bornOk === false) return false;
+      }
+
+      if (!ultraKill) ultraKill = captureUltraKillBuff(allActors) || S.ultraKillVictory || null;
+      if (ultraKill && ultraKill.str > 0) {
+        for (var ui = 0; ui < allActors.length; ui++) {
+          var ua = allActors[ui];
+          try {
+            if (ua && ua.BuffMgr && typeof ua.BuffMgr.Find === "function" && typeof ua.BuffMgr.AddBuff === "function") {
+              var existingUk = ua.BuffMgr.Find(ULTRA_KILL_BUFF_ID);
+              if (!existingUk || !isBuffAlive(existingUk)) {
+                var addStr = (ua === selfAct) ? ultraKill.str : ((ultraKill.str >= 1) ? ultraKill.str : 1);
+                ua.BuffMgr.AddBuff(ULTRA_KILL_BUFF_ID, f2(30), f2(addStr), 1, ua);
+                addedUltraActors.push(ua);
+              }
+            }
+          } catch (eUk) { }
+        }
+        log("victory lineup ultra kill pose propagated str=" + ultraKill.str + " added=" + addedUltraActors.length);
       }
 
       for (var wi = 0; wi < allActors.length; wi++) {
@@ -3502,6 +3701,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       log("victory lineup finished mode=" + (o.mode || "breed") + " actors=" + allActors.length);
       return true;
     } finally {
+      for (var ri = 0; ri < addedUltraActors.length; ri++) {
+        try {
+          var ra = addedUltraActors[ri];
+          if (ra && ra.BuffMgr && typeof ra.BuffMgr.Remove === "function") ra.BuffMgr.Remove(ULTRA_KILL_BUFF_ID);
+        } catch (eRmUk) { }
+      }
+      S.ultraKillVictory = null;
       S.victoryLineup = 0;
     }
   }
@@ -3533,6 +3739,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           }
           var bj = BJ && BJ.Instance;
           if (!bj || !bj.Battle) return await origFinalFx.apply(this, arguments);
+          try { captureUltraKillBuff(bj.Battle.PlayerSelf ? [bj.Battle.PlayerSelf] : null); } catch (eUkPre) { }
           var AUmod = req("Core/AudioUtil");
           var AU = AUmod && (AUmod.default || AUmod);
           var P0 = req("Gen/pbdef");
@@ -3787,7 +3994,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           if (typeof rAddRef === "function") {
             dun.addRefreshCount = function (cnt) {
               var sc = topScopeForDun(this);
-              if (sc && !sc.nested && sc.cfg.scaleAllPosRes && Number(cnt) > 0) {
+              if (sc && !sc.nested && !this.__lsBypassRefScale && sc.cfg.scaleAllPosRes && Number(cnt) > 0) {
                 var args = Array.prototype.slice.call(arguments);
                 args[0] = scaleIntByMult(cnt);
                 return rAddRef.apply(this, args);
@@ -3799,7 +4006,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           if (typeof rRefBlessUp === "function") {
             dun.refreshBlessUpReward = function (cnt) {
               var sc = topScopeForDun(this);
-              if (sc && !sc.nested && sc.cfg.scaleAllPosRes && Number(cnt) > 0) {
+              if (sc && !sc.nested && !this.__lsBypassRefScale && sc.cfg.scaleAllPosRes && Number(cnt) > 0) {
                 var args = Array.prototype.slice.call(arguments);
                 args[0] = scaleIntByMult(cnt);
                 return rRefBlessUp.apply(this, args);
@@ -3938,7 +4145,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           if (cfg.syncSpecialBless && cfg.specialBlessCount > 0) {
             applyBgSpecialBlessCount(dun, cfg.specialBlessCount);
           }
-          var syncOpts = { allowDeath: !!cfg.allowDeath };
+          var syncOpts = { allowDeath: !!cfg.allowDeath, reviveDead: !!cfg.reviveDead };
           if (scope.capturedAttrs.length) {
             syncFgAttrsFromServerAndLive(dun, scope.capturedAttrs, cfg.tag + "-attr", syncOpts);
             applyBgAttrBonusAndSync(scope.capturedAttrs, cfg.tag + "-attr", syncOpts);
@@ -4107,6 +4314,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
               resPosMultByType: resMultByType,
               attrPosMultByType: attrMultByType,
               allowDeath: inShopOrEvent,
+              reviveDead: inRest,
               syncSpecialBless: specialCount > 0,
               specialBlessCount: specialCount,
               syncServerFesAfter: inShopOrEvent || devType === 20
@@ -4195,6 +4403,44 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             return r;
           };
           MBD.prototype.__lsQuarterPotHook = 1;
+        }
+
+        if (typeof MBD.prototype.BreedDungeonEnter === "function" && !MBD.prototype.__lsInitRefHook) {
+          var origEnter = MBD.prototype.BreedDungeonEnter;
+          MBD.prototype.BreedDungeonEnter = function (t, e) {
+            var ret = origEnter.apply(this, arguments);
+            try {
+              if (ret && ret.success !== false && !(t && t.otherActorId) &&
+                  (G.__lsSquadIntent === 1 || isJointBreedSquad())) {
+                var nInit = normalizeSquadSize(configuredSquadSize());
+                if (nInit > 1) {
+                  var oldRef = num(typeof this.getRefreshCount === "function"
+                    ? this.getRefreshCount()
+                    : (this.resourceInfo && this.resourceInfo.count ? this.resourceInfo.count[14] : 0)) || 0;
+                  if (oldRef > 0) {
+                    var addRef = oldRef * (nInit - 1);
+                    if (typeof this.addRefreshCount === "function") {
+                      try { this.__lsBypassRefScale = 1; this.addRefreshCount(addRef); }
+                      finally { this.__lsBypassRefScale = 0; }
+                    } else if (this.resourceInfo && this.resourceInfo.count) {
+                      this.resourceInfo.count[14] = oldRef + addRef;
+                    }
+                    if (e && e.resourceCount && e.resourceCount !== (this.resourceInfo && this.resourceInfo.count)) {
+                      e.resourceCount[14] = oldRef + addRef;
+                    }
+                    var actualRef = oldRef + addRef;
+                    try {
+                      if (typeof this.getRefreshCount === "function") actualRef = num(this.getRefreshCount());
+                      else if (this.resourceInfo && this.resourceInfo.count) actualRef = num(this.resourceInfo.count[14]);
+                    } catch (eAr) { }
+                    log("squad init refresh scaled n=" + nInit + " refresh=" + oldRef + "->" + actualRef + " want=" + (oldRef + addRef));
+                  }
+                }
+              }
+            } catch (eIr) { log("squad init refresh scale EXC " + eIr); }
+            return ret;
+          };
+          MBD.prototype.__lsInitRefHook = 1;
         }
       }
     } catch (eMbd) { log("squad hook ModelBreedDungeon fail " + eMbd); }
@@ -5551,7 +5797,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
      * kept semantics: remember it once, then pull the projection back to slot 0. */
     try {
       var _did = cur ? fesId(cur) : 0;
-      if (_did > 0 && !S.inActivate && !S.inRoomTx && !(num(S.pendingSwitch) > 0) && !(num(S.pendingDeact) > 0)) {
+      if (_did > 0 && !S.inActivate && !S.inRoomTx && !(typeof S.pendingSwitch === "number" && S.pendingSwitch >= 0) && !(typeof S.pendingDeact === "number" && S.pendingDeact >= 0)) {
         var _in = 0, _mi;
         for (_mi = 0; _mi < S.members.length; _mi++) { if (num(S.members[_mi] && S.members[_mi].id) === _did) { _in = 1; break; } }
         if (!_in) {
@@ -7785,7 +8031,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (!squadGate("run", "ensure")) {
       if (S.members && S.members.length > 0) {
         try { saveSettlementSnapshot("not-rogue"); } catch (eSsn) { }
-        S.members = []; S.active = -1; S.battle = null; S.builtBid = null; S.rosterSkipKey = null; S.runJointMult = 0; S.scaledMonsters = {}; S.sharedRes = null;
+        S.members = []; S.active = -1; S.battle = null; S.builtBid = null; S.rosterSkipKey = null; S.runJointMult = 0; S.runSquadSize = 0; S.scaledMonsters = {}; S.sharedRes = null;
         G.__lsSquadOwns = false;
       }
       if (S.offLogged !== 1) { S.offLogged = 1; log("squad off reason=not-rogue cls=" + (battleCls() || "?")); try { squadEnvOnce(); } catch (eEnv0) { } }
@@ -7853,7 +8099,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       run = (st === CS.GamePlay.BattleState.Run || st === CS.GamePlay.BattleState.End || stN === stRun || stN === stEnd);
       if (!run && stN === 0 && !isEnterStageInFlight()) {
         var bji = BJ.Instance;
-        if (S.members.length >= ROSTER.length || (bji && bji.UIMain)) run = true;
+        if (S.members.length >= targetSquadSize() || (bji && bji.UIMain)) run = true;
       }
     } catch (e) { run = false; }
     try { if (battleCls() === "BattleLobby") run = false; } catch (eL) { }
@@ -7870,7 +8116,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     /* one roster per battle instance: never build twice for the same BattleBase */
     try {
       if (battle.__squadBid === undefined) battle.__squadBid = ++__squadSeq;
-      if (S.builtBid === battle.__squadBid && S.members.length >= ROSTER.length) return true;
+      if (S.builtBid === battle.__squadBid && S.members.length >= targetSquadSize()) return true;
     } catch (e) { }
     if (!S.battle || !samePtr(S.battle, battle) || S.potRunBid !== battle.__squadBid) {
       /* new battle object: drop everything, the old actors belong to the old scene */
@@ -7886,7 +8132,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       G.__lsPotOwnById = {}; G.__lsPotOwn = {};
       log("pot key run slot=" + (S.runTicket | 0) + " room=" + (S.roomKey || "-"));
     }
-    if (S.members.length >= ROSTER.length) {
+    if (S.members.length >= targetSquadSize()) {
       var rk = "skip:" + rosterKey();
       if (S.rosterSkipKey !== rk) { S.rosterSkipKey = rk; log("roster skip reason=already-initialized key=" + rosterKey()); }
       return true;
@@ -7932,8 +8178,16 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           return false;
         }
         var curDunR = currentRunDungeon();
-        var keptSame = (S.sameRunKeep && curDunR && S.sameRunKeep.dun === curDunR && S.sameRunKeep.rows && S.sameRunKeep.rows[i] && S.sameRunKeep.rows[i].id === def.id)
-          ? S.sameRunKeep.rows[i] : null;
+        var keptSame = null;
+        if (S.sameRunKeep && curDunR && S.sameRunKeep.dun === curDunR && S.sameRunKeep.rows) {
+          var kr0 = S.sameRunKeep.rows[i];
+          if (kr0 && kr0.id === def.id) keptSame = kr0;
+          else {
+            for (var kri = 0; kri < S.sameRunKeep.rows.length; kri++) {
+              if (S.sameRunKeep.rows[kri] && S.sameRunKeep.rows[kri].id === def.id) { keptSame = S.sameRunKeep.rows[kri]; break; }
+            }
+          }
+        }
         var kept = keptSame || rematMember(battle, i, def.id);
         var m = { idx: i, id: def.id, actor: actor, dead: false, alive: true, hp: 0, maxHp: 0, skills: [],
                   /* Every member owns its OWN generator result.  A reused actor's pointer can be
@@ -7999,7 +8253,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     /* captain 鈸?2: if the live self player came out of the roster with a broken bar
      * (hp<=0 or max<=0), put it back before the player ever gets hit again. */
     if (!rematFor(battle)) restoreSelfHp(p0);
-    if (S.members.length >= ROSTER.length) {
+    if (S.members.length >= ((defs0 && defs0.length) ? defs0.length : targetSquadSize())) {
       log("attr created n=" + (S.createdN || 0));
       log("roster ready n=" + S.members.length + " rosterKey=" + rosterKey());
       if (S.sameRunKeep && S.sameRunKeep.sharedRes) {
@@ -8028,7 +8282,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
      * that is why the opening hero had no 5317 in fa.potentials and no SP at all.
      * Order matters: raise MaxMpAdd2 -> rebind (rebuilds m_MaxMp) -> restore writes into the
      * new width -> build triggers -> paint. */
-    var _m0 = curMember();
+    var _m0 = null;
+    for (var smI = 0; smI < S.members.length; smI++) {
+      if (S.members[smI] && S.members[smI].isSelf && S.members[smI].actor) { _m0 = S.members[smI]; break; }
+    }
+    if (!_m0) _m0 = curMember();
     if (_m0 && _m0.actor) {
       /* 0.6.2: the bench gate reads S.active, so seed it before the build chain;
        * otherwise the opening hero (which never calls activate()) would be gated out. */
@@ -8282,8 +8540,10 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     disableBehit(a, m);
     try { a.SetLogicActive(false, false); } catch (e) { }
+    try { captureOffFieldCds(m, why); } catch (eCdC) { }
     try { cleanupTetheredBulletsOnDeactivate(a, m, why); } catch (eTb) { }
     try { syncRachelCompanions(a, m, false, why); } catch (eRcH) { }
+    try { stopShieldVfxOnActor(a, m); } catch (eSvOff) { }
     try { a.SetRenderActive(false); } catch (e) { }
     try { l = b(a.LogicActiveState); r = b(a.RenderActiveState); hb = b(a.BehitBoxMgr.m_behitBoxEnabled); } catch (e) { }
     mpRecord(m);                    /* 0.3.21: bench time stamp for regen */
@@ -8558,17 +8818,32 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return "a=MP:" + mp + " maxMp:" + mx;
   }
   function eattrCandidates() {
+    if (S.__eattrCands) return S.__eattrCands;
     var out = [], seen = {};
     function push(n) { if (n && !seen[n]) { seen[n] = 1; out.push(n); } }
     try {
-      var arr = CS.System.Enum.GetNames(CS.EAttrType);
-      for (var i = 0; i < arr.Length; i++) {
-        var nm = String(arr.get_Item(i));
-        if (/mp/i.test(nm)) push(nm);
+      if (CS && CS.EAttrType && CS.System && CS.System.Enum && typeof CS.System.Enum.GetNames === "function") {
+        var arr = CS.System.Enum.GetNames(CS.EAttrType);
+        for (var i = 0; i < arr.Length; i++) {
+          var nm = String(arr.get_Item(i));
+          if (/mp/i.test(nm)) push(nm);
+        }
+      } else {
+        var P = req("Gen/pbdef");
+        var E = P && (P.EAttrType || (P.default && P.default.EAttrType));
+        if (E) {
+          var ks = Object.keys(E);
+          for (var j = 0; j < ks.length; j++) {
+            if (/mp/i.test(ks[j]) && isNaN(Number(ks[j]))) push(ks[j]);
+          }
+        }
       }
-    } catch (eE) { log("mp probe enumGetNames fail " + eE); }
+    } catch (eE) {
+      if (!S.__eattrWarned) { S.__eattrWarned = 1; log("mp probe enumGetNames fail " + eE); }
+    }
     var known = ["Mp", "MaxMp", "MaxMpAdd2", "MpRecover", "MpRecoverRate", "MpRegen", "MpRecoverSpeed"];
     for (var k = 0; k < known.length; k++) push(known[k]);
+    S.__eattrCands = out;
     return out;
   }
   function eattrWalk(fa, names) {
@@ -8753,7 +9028,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         var o = cfgFileObj();
         var picked = pickActiveRunForDungeon(o, p, rkCur);
         var ar = picked && picked.ar;
-        if (ar && ar.active === 1 && ar.ids && ar.ids.length === 4) {
+        if (ar && ar.active === 1 && ar.ids && isValidSquadLen(ar.ids.length)) {
           if (picked.fromCrossSlot) {
             try {
               var adoptSlot = activeArchiveSlot();
@@ -8805,10 +9080,12 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             }
             var useSr = (cpChosen && cpChosen.sharedRes) ? cpChosen.sharedRes : ar.sharedRes;
             var useMd = (cpChosen && cpChosen.memberData) ? cpChosen.memberData : ar.memberData;
-            var useFactors = (cpChosen && cpChosen.factors && cpChosen.factors.length === 4) ? cpChosen.factors : ar.factors;
+            var useFactors = (cpChosen && cpChosen.factors && isValidSquadLen(cpChosen.factors.length)) ? cpChosen.factors : ar.factors;
             S.intentRunDungeon = d;
             S.cfgIds = ar.ids.slice();
-            S.runJointMult = (ar.jointMult != null) ? normalizeJointMult(ar.jointMult) : jointMult();
+            S.runSquadSize = ar.ids.length;
+            var useJm = (cpChosen && cpChosen.jointMult != null) ? cpChosen.jointMult : ar.jointMult;
+            S.runJointMult = (useJm != null) ? normalizeJointMult(useJm) : jointMult();
             S.slRestoredIds = 1;
             S.slSkipNextPersist = 1;
             S.sharedRes = null;
@@ -8823,7 +9100,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             S.slMemberData = useMd || null;
             S.slSelfAttrDiff = S.slMemberData ? computeSlSelfAttrDiff(d, S.slMemberData) : null;
             S.rosterRemat = null;
-            if (useFactors && useFactors.length === 4) G.__lsSquadFactors = normalizeFactorsArr(useFactors);
+            if (useFactors && isValidSquadLen(useFactors.length)) G.__lsSquadFactors = normalizeFactorsArr(useFactors);
             S.savedRunSig = null;
             S.savedRunKey = null;
             S.savedMdSig = null;
@@ -8848,7 +9125,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             } catch (eM11i) { }
             var slSrInfo = S.slSharedRes ? (" sr=" + S.slSharedRes.flaskUsed + "/" + (S.slSharedRes.baseFlaskMax + S.slSharedRes.extraFlask) + ",rb=" + S.slSharedRes.rebornUsed + "/" + (S.slSharedRes.baseRebornMax + S.slSharedRes.extraReborn)) : "";
             var slDiffInfo = S.slSelfAttrDiff ? (" diff=" + JSON.stringify(S.slSelfAttrDiff)) : "";
-            log("squad sl restore sig=" + p.sig + " rk=" + rkCur + " cp=" + cpMatchKind + slDiffInfo + " ids=" + S.cfgIds.join(",") + " md=" + (S.slMemberData ? Object.keys(S.slMemberData).length : 0) + slMp11Info + slSrInfo);
+            log("squad sl restore sig=" + p.sig + " rk=" + rkCur + " cp=" + cpMatchKind + " mult=" + S.runJointMult + slDiffInfo + " ids=" + S.cfgIds.join(",") + " md=" + (S.slMemberData ? Object.keys(S.slMemberData).length : 0) + slMp11Info + slSrInfo);
             return true;
           }
         } else if (o && ((o.activeRuns && Object.keys(o.activeRuns).length) || o.activeRun)) {
@@ -8888,7 +9165,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (S.envLogged && S.envCls === cls && S.envSig === _sig) return 0;
     S.envCls = cls; S.envSig = _sig; S.envLogged = 1;
     var v = gateVals();
-    var ids = (S.cfgIds && S.cfgIds.length === 4) ? S.cfgIds : ROSTER.map(function (r) { return r.id; });
+    var ids = (S.cfgIds && isValidSquadLen(S.cfgIds.length)) ? S.cfgIds : ROSTER.map(function (r) { return r.id; });
     var _rsg = rogueSig(); log("squad env cls=" + (_rsg.cls || "?") + " ed=" + _rsg.ed + " inst=" + _rsg.inst + " map=" + _rsg.map + " rogue=" + rogueNow() + " blue=" + (v.big ? 1 : 0) + " azure=" + (v.azure ? 1 : 0) + " owns=" + ((G.__lsSquadOwns === true) ? 1 : 0) + " run=" + runKeyOf(currentRunDungeon()) + " intent=" + (G.__lsSquadIntent ? 1 : 0) + " ids=" + ids.join(","));
     return 1;
   }
@@ -9712,13 +9989,44 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     var added = 0;
     if (!bj || (typeof bj.AddPlayerTriggersFromFesActor !== "function" && typeof bj.AddSelfPlayerTriggersFromFesActor !== "function")) return 0;
+    var savedTrigCds = null;
     try {
       if (have.length) {
+        try {
+          var preNodes = collectAllTriggerNodes(p);
+          if (preNodes && preNodes.length) {
+            savedTrigCds = {};
+            for (var sci = 0; sci < preNodes.length; sci++) {
+              var sNode = preNodes[sci];
+              var sId = 0;
+              try { sId = num(sNode.Id) | 0; } catch (eSId) { sId = 0; }
+              if (!(sId > 0)) continue;
+              var sCd = readTriggerNodeCd(sNode);
+              if (sCd && sCd.val > 0.05) {
+                savedTrigCds[sId] = sCd;
+              }
+            }
+          }
+        } catch (eScSnap) { savedTrigCds = null; }
         clearPotentialTriggers(p, tag);
         if (!trigNodeList(p) || trigItems(p).length) { log("trig clear incomplete slot=" + m.idx + " tag=" + tag); return 0; }
       }
       var made = typeof bj.AddPlayerTriggersFromFesActor === "function" ? bj.AddPlayerTriggersFromFesActor(p, fa) : bj.AddSelfPlayerTriggersFromFesActor(fa);
       added = made && typeof made.length === "number" ? made.length : -1;
+      if (savedTrigCds && p.TriggerMgr && typeof p.TriggerMgr.FindTrigger === "function") {
+        var rKeys = Object.keys(savedTrigCds);
+        var rRestored = 0;
+        for (var rki = 0; rki < rKeys.length; rki++) {
+          var rkId = num(rKeys[rki]) | 0;
+          var rInfo = savedTrigCds[rKeys[rki]];
+          var rNode = null;
+          try { rNode = p.TriggerMgr.FindTrigger(rkId, true); } catch (eRn) { rNode = null; }
+          if (rNode && rInfo && writeTriggerNodeCd(rNode, rInfo.hi, rInfo.hiMax, rInfo.cd, rInfo.cdMax)) {
+            rRestored++;
+          }
+        }
+        if (rRestored > 0) log("trig cd preserve[" + tag + "] slot=" + m.idx + " id=" + fa.id + " restored=" + rRestored);
+      }
     } catch (eA) { log("trig add[" + tag + "] EXC " + (eA && eA.message ? eA.message : eA)); }
     if (!trigNodeList(p)) { m.trigBuilt = ""; log("trig read failed slot=" + m.idx + " tag=" + tag + ":after"); return 0; }
     var after = trigBlessIds(p), nodes = after.length;
@@ -10489,12 +10797,22 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (kind === "INV-HP-ROSTER-MULTI") return "E_INV_HP_ROSTER_MULTI";
     return "E_INV";
   }
-  function invSusp(win) { S.invSuspN = (S.invSuspN | 0) + 1; log("INV SUSPEND win=" + win + " n=" + S.invSuspN); }
-  function invResu(win) { S.invResuN = (S.invResuN | 0) + 1; log("INV RESUMED win=" + win + " n=" + S.invResuN); }
+  function invSusp(win) {
+    S.invSuspN = (S.invSuspN | 0) + 1;
+    if (win !== "inRoomTx") log("INV SUSPEND win=" + win + " n=" + S.invSuspN);
+  }
+  function invResu(win) {
+    S.invResuN = (S.invResuN | 0) + 1;
+    if (win !== "inRoomTx") log("INV RESUMED win=" + win + " n=" + S.invResuN);
+  }
   function invPairCheck(why) {
     var a = S.invSuspN | 0, b = S.invResuN | 0;
     if (a !== b) { invLog("INV-SUSPEND-PAIR", -1, a, b, why || "?"); return 0; }
-    log("INV PAIR why=" + (why || "?") + " susp=" + a + " resu=" + b + " ok=1");
+    var t = nowMs();
+    if (!S.invPairAt || (t - S.invPairAt) >= 5000) {
+      S.invPairAt = t;
+      log("INV PAIR why=" + (why || "?") + " susp=" + a + " resu=" + b + " ok=1");
+    }
     return 1;
   }
   function invLog(kind, slot, before, after, why) {
@@ -11555,6 +11873,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
      * put back the value the member left with.  Cleared at the end and in the tick prologue. */
     S.inActivate = 1;
     S.inActTx = 1;
+    S.__lastSwitchMs = nowMs();
     try { invBegin("activate:" + why); } catch (eIB) { }
     /* 0.4.9 A: name the caller before doing anything else. */
     try {
@@ -11574,7 +11893,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       /* 0.4.9 A: same body + same slot + nothing pending == nothing to do.  Comparing the actor
        * pointer catches the case where the projection id matches but the body was swapped. */
       var curA0 = (S.active >= 0 && S.members[S.active]) ? S.members[S.active].actor : null;
-      if (S.active === m.idx && !m.dead && curA0 === m.actor && !S.pendingSwitch && !S.pendingDeact && why !== "room" && why !== "die") {
+      if (S.active === m.idx && !m.dead && curA0 === m.actor && !(typeof S.pendingSwitch === "number" && S.pendingSwitch >= 0) && !(typeof S.pendingDeact === "number" && S.pendingDeact >= 0) && why !== "room" && why !== "die") {
         var cp = getProjection();
         if (cp && fesId(cp) === fesId(m.fesActor || cp) ) {
           if (S.actSkip !== why) { S.actSkip = why; log("activate skip slot=" + m.idx + " id=" + m.id + " why=" + why + " reason=already-active"); }
@@ -11704,7 +12023,12 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       try { var cf = "?"; try { cf = a.ComboKill ? 1 : 0; } catch (eC1) { } var fl = "?"; try { fl = num(a.SelfPlayerFlag !== undefined ? a.SelfPlayerFlag : (a.m_IsSelfPlayer !== undefined ? a.m_IsSelfPlayer : a.IsMainPlayer)); } catch (eC2) { } log("selfinit fields combo=" + cf + " flag=" + fl); } catch (eC3) { }
     }
     var cmBlockInit = isCinemaPlaying(battle, a);
-    try { if (a.CinemaControl && !cmBlockInit) a.CinemaControl = false; } catch (eCcA) { }
+    try {
+      if (a.CinemaControl && !cmBlockInit) {
+        a.CinemaControl = false;
+        log("activate cleared stale CinemaControl slot=" + m.idx + " id=" + m.id + " why=" + why);
+      }
+    } catch (eCcA) { }
     /* Bug2: hand over position + direction, then retarget the camera onto THIS actor. */
     var posHand = 0;
     if (why === "room") {
@@ -11743,9 +12067,19 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var needInputInit = !m.inputReady;
     try {
       if (!a.Input) { a.Input = new CS.GamePlay.PlayerInput(a, brPidWant); needInputInit = true; log("input attach id=" + m.id + " playerId=" + brPidWant + " created=1"); }
+      if (a.Input && a.Input.PlayerId !== undefined && num(a.Input.PlayerId) !== brPidWant) {
+        log("input pid mismatch slot=" + m.idx + " id=" + m.id + " got=" + num(a.Input.PlayerId) + " want=" + brPidWant + " -> recreate");
+        try { if (typeof a.Input.Release === "function") a.Input.Release(); } catch (eRelPid) { }
+        a.Input = new CS.GamePlay.PlayerInput(a, brPidWant);
+        needInputInit = true;
+      }
       if (needInputInit && a.Input && typeof a.Input.Init === "function") {
         a.Input.Init();
         m.inputReady = 1;
+      }
+      if (a.Input && a.Input.Enable === false) {
+        a.Input.Enable = true;
+        log("input re-enabled slot=" + m.idx + " id=" + m.id + " why=" + why);
       }
     } catch (eI) { log("input init err=" + eI); }
     function clearActorInputBlocksAndEdges(act, clearPresses) {
@@ -11884,6 +12218,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { syncTryoutBuffsForActor(a); } catch (eTryAct) { }
     try { syncTimeoutBuffForActor(a, false); } catch (eTbIn) { }
     try { applyShieldAndJinOnEnter(m, why === "room"); } catch (eShIn) { }
+    try { applyOffFieldCds(m, why); } catch (eCdA) { }
     try { restoreJinTriggerCd(m); } catch (eJinCd) { }
     try { syncSquadComboOnSwitch(pm, m, why); } catch (eCbSw) { }
     /* v2.2 clause 6: shield follows the member; only a first-time seat may sit at full. */
@@ -12028,7 +12363,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { e = num(CS.GamePlay.BattleState.End); } catch (e2) { }
     if (st === r || st === e) return true;
     if (st === 0 && !isEnterStageInFlight()) {
-      try { if (battleCls() !== "BattleLobby" && (S.members.length >= ROSTER.length || (BJ.Instance && BJ.Instance.UIMain))) return true; } catch (e3) { }
+      try { if (battleCls() !== "BattleLobby" && (S.members.length >= targetSquadSize() || (BJ.Instance && BJ.Instance.UIMain))) return true; } catch (e3) { }
     }
     return false;
   }
@@ -12283,6 +12618,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       m.dead = true;
       m.alive = false;
       m.deadAtRoom = S.roomKey || "";
+      if (!m.deadAtRoom && battle) {
+        try { var _kkD1 = roomKeyOf(battle); if (_kkD1 && _kkD1.key) m.deadAtRoom = _kkD1.key; } catch (eD1Rk) { }
+      }
       var others = S.members.filter(function (x) { return x && !x.dead && x.actor; }).length;
       var cDie = comboApi();
       if (isSelf && others > 0 && cDie && typeof cDie.beginDeadLinger === "function") prepareDeadLinger(m);
@@ -12344,6 +12682,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (!isSelf && m.idx !== S.active && rescueLingeringFromOhko(m)) return true;
     try { m.hp = 0; } catch (eH) { }
     m.dead = true; m.alive = false; m.deadAtRoom = S.roomKey || "";
+    if (!m.deadAtRoom && S.battle) {
+      try { var _kkD2 = roomKeyOf(S.battle); if (_kkD2 && _kkD2.key) m.deadAtRoom = _kkD2.key; } catch (eD2Rk) { }
+    }
     var others = 0;
     for (var i = 0; i < S.members.length; i++) { var x = S.members[i]; if (x && x !== m && !x.dead) others++; }
     var cDie2 = comboApi();
@@ -12571,6 +12912,39 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       return S.roomAnyBehit ? 1 : 0;
     } catch (e) { return 0; }
   }
+  var ULTRA_KILL_BUFF_ID = "player_ultra_kill_success";
+  function captureUltraKillBuff(extraActors) {
+    try {
+      var list = [];
+      if (extraActors && extraActors.length) {
+        for (var ei = 0; ei < extraActors.length; ei++) {
+          if (extraActors[ei]) list.push(extraActors[ei]);
+        }
+      }
+      if (S.members && S.members.length) {
+        for (var mi = 0; mi < S.members.length; mi++) {
+          var ma = S.members[mi] && S.members[mi].actor;
+          if (ma) list.push(ma);
+        }
+      }
+      for (var i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a || !a.BuffMgr || typeof a.BuffMgr.Find !== "function") continue;
+        var bf = null;
+        try { bf = a.BuffMgr.Find(ULTRA_KILL_BUFF_ID); } catch (eF) { bf = null; }
+        if (!bf || !isBuffAlive(bf)) continue;
+        var str = 1;
+        try { str = fp(bf.Strength); } catch (eS) { str = 1; }
+        if (!isFinite(str) || str <= 0) str = 1;
+        var rec = { str: str, atMs: nowMs() };
+        if (!S.ultraKillVictory || str > S.ultraKillVictory.str) {
+          S.ultraKillVictory = rec;
+        }
+        return S.ultraKillVictory;
+      }
+    } catch (eUkC) { }
+    return null;
+  }
   function installPerfectPassHook() {
     if (S.perfectHook) return;
     try {
@@ -12582,6 +12956,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var origWin = proto.NotifyBattleWin;
       proto.NotifyBattleWin = function () {
         try { sampleRoomBehit(); } catch (eB) { }
+        try { captureUltraKillBuff(null); } catch (eUk1) { }
         var out = origWin.apply(this, arguments);
         try {
           if (S.members && S.members.length > 0 && S.roomAnyBehit) {
@@ -12590,6 +12965,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             log("perfect pass cleared reason=squad-behit");
           }
         } catch (eP) { }
+        try { captureUltraKillBuff(null); } catch (eUk2) { }
         return out;
       };
       proto.__lsSquadPerfect = 1;
@@ -12598,7 +12974,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (e) { log("perfect hook EXC " + e); }
   }
   var ONE_HIT_SHIELD_BUFF_IDS = ["86121", "83621", "83791"];
-  var VFX_REFRESH_SHIELD_BUFF_IDS = ["86121", "83621", "83791", "27011", "22231", "72041"];
+  var FOG_CARRY_BUFF_IDS = ["80131", "80131_new"];
+  var VFX_REFRESH_SHIELD_BUFF_IDS = ["86121", "83621", "83791", "27011", "22231", "72041", "rc_2206", "hz_HP_Aurora", "hz_HP_Aurora2", "pt_shield", "pt_shield_nostop", "icey_shield", "icey_shield_once", "1106_cells", "hb_ActionReplace2", "rg_hpToMp"];
   function isBuffAlive(bf) {
     if (!bf) return false;
     try { if (bf.Destroyed) return false; } catch (e1) { }
@@ -12607,6 +12984,18 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   }
   function resetSquadCombatCarryOnRoom() {
     S.squadOneHitShield = { seen: {}, consumed: {}, pending: {} };
+    S.squadFogCarry = { battlePtr: S.battle || null, pending: {} };
+    S.ultraKillVictory = null;
+    S.__offFieldLastMs = 0;
+    if (S.members && S.members.length) {
+      for (var rci = 0; rci < S.members.length; rci++) {
+        var rcm = S.members[rci];
+        if (!rcm) continue;
+        rcm.offFieldElapsedSec = 0;
+        rcm.offFieldTrigCd = null;
+        rcm.offFieldAcd = null;
+      }
+    }
     var jt = S.jinTime;
     if (jt) {
       jt.active = false;
@@ -12625,6 +13014,29 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       S.squadOneHitShield = { battlePtr: S.battle || null, seen: {}, consumed: {}, pending: {} };
     }
     return S.squadOneHitShield;
+  }
+  function fogCarryState() {
+    if (!S.squadFogCarry || S.squadFogCarry.battlePtr !== S.battle) {
+      S.squadFogCarry = { battlePtr: S.battle || null, pending: {} };
+    }
+    return S.squadFogCarry;
+  }
+  function stopShieldVfxOnActor(a, m) {
+    if (!a || !a.BuffMgr || typeof a.BuffMgr.Find !== "function") return 0;
+    var n = 0, ids = [];
+    for (var i = 0; i < VFX_REFRESH_SHIELD_BUFF_IDS.length; i++) {
+      try {
+        var bid = VFX_REFRESH_SHIELD_BUFF_IDS[i];
+        var bf = a.BuffMgr.Find(bid);
+        if (isBuffAlive(bf) && typeof bf.ForceStopEffect === "function") {
+          bf.ForceStopEffect();
+          n++;
+          ids.push(bid);
+        }
+      } catch (e) { }
+    }
+    if (n > 0) log("shield vfx stop slot=" + (m ? m.idx : "?") + " id=" + (m ? m.id : idOf(a)) + " ids=[" + ids.join(",") + "]");
+    return n;
   }
   function refreshShieldVfxOnActor(a) {
     if (!a || !a.BuffMgr || typeof a.BuffMgr.Find !== "function") return 0;
@@ -12758,6 +13170,378 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     return (isFinite(cd) && cd > 0.1) ? cd : 10;
   }
+  var OFF_FIELD_ACD_KEYS = ["super_burst"];
+  function readTriggerNodeCd(tn) {
+    if (!tn) return null;
+    try {
+      var hi = fp(tn.HilightCDRemain);
+      var cd = fp(tn.CDRemain);
+      if (isFinite(hi) || isFinite(cd)) {
+        var hiV = isFinite(hi) && hi > 0 ? hi : 0;
+        var cdV = isFinite(cd) && cd > 0 ? cd : 0;
+        var hiMax = 0, cdMax = 0;
+        try { hiMax = fp(tn.LastHilightCDMax); if (!isFinite(hiMax) || hiMax < 0) hiMax = 0; } catch (eHm) { hiMax = 0; }
+        try { cdMax = fp(tn.LastCDMax); if (!isFinite(cdMax) || cdMax < 0) cdMax = 0; } catch (eCm) { cdMax = 0; }
+        return { prop: "CDRemain", hi: hiV, hiMax: hiMax, cd: cdV, cdMax: cdMax, val: hiV + cdV };
+      }
+    } catch (eR) { }
+    return null;
+  }
+  function writeTriggerNodeCd(tn, nextHi, hiMax, nextCd, cdMax) {
+    if (!tn) return false;
+    var nh = nextHi > 0 ? nextHi : 0;
+    var nc = nextCd > 0 ? nextCd : 0;
+    var hm = (hiMax > nh) ? hiMax : nh;
+    var cm = (cdMax > nc) ? cdMax : nc;
+    var directOk = false;
+    try {
+      tn.HilightCDRemain = f2(nh);
+      tn.CDRemain = f2(nc);
+      if (hm > 0) try { tn.LastHilightCDMax = f2(hm); } catch (eHmW) { }
+      if (cm > 0) try { tn.LastCDMax = f2(cm); } catch (eCmW) { }
+      var rb = readTriggerNodeCd(tn);
+      if (rb && Math.abs(rb.hi - nh) < 0.08 && Math.abs(rb.cd - nc) < 0.08) directOk = true;
+    } catch (eW) { directOk = false; }
+    if (directOk) return true;
+    if (typeof tn.SetCD === "function") {
+      try {
+        tn.SetCD(f2(nh), f2(hm), f2(nc), f2(cm));
+        return true;
+      } catch (eS4) { }
+      try {
+        tn.SetCD(f2(nh), f2(nc));
+        return true;
+      } catch (eS2) { }
+    }
+    return false;
+  }
+  function collectAllTriggerNodes(a) {
+    var out = [];
+    if (!a || !a.TriggerMgr) return out;
+    var tm = a.TriggerMgr;
+    var seen = {};
+    function pushNode(tn) {
+      if (!tn) return;
+      var id = 0;
+      try { id = num(tn.Id) | 0; } catch (eId) { id = 0; }
+      var key = id > 0 ? String(id) : ptr(tn);
+      if (!key || seen[key]) return;
+      seen[key] = 1;
+      out.push(tn);
+    }
+    if (typeof tm.GetAllTriggers === "function") {
+      try {
+        var all = tm.GetAllTriggers(true);
+        if (all) {
+          var acnt = num(all.Count) | 0;
+          for (var ai = 0; ai < acnt; ai++) {
+            try { pushNode(all.get_Item(ai)); } catch (eAi) { }
+          }
+          if (out.length) return out;
+        }
+      } catch (eAll) { }
+    }
+    if (typeof tm.FindTriggersBySource !== "function") return out;
+    var srcs = [];
+    var E = CS && CS.GamePlay && CS.GamePlay.PlayerTriggerNodeSource;
+    if (E) {
+      var names = ["None", "Talent", "TalentInherit", "Potential", "Bless", "RoomBuff", "San", "Burst"];
+      for (var ni = 0; ni < names.length; ni++) {
+        if (E[names[ni]] !== undefined && srcs.indexOf(E[names[ni]]) < 0) srcs.push(E[names[ni]]);
+      }
+    }
+    for (var si = 0; si <= 12; si++) {
+      if (srcs.indexOf(si) < 0) srcs.push(si);
+    }
+    for (var i = 0; i < srcs.length; i++) {
+      var list = null;
+      try { list = tm.FindTriggersBySource(srcs[i], true); } catch (eS) { list = null; }
+      if (!list) continue;
+      var cnt = 0;
+      try { cnt = num(list.Count) | 0; } catch (eC) { cnt = 0; }
+      for (var j = 0; j < cnt; j++) {
+        try { pushNode(list.get_Item(j)); } catch (eI) { }
+      }
+    }
+    return out;
+  }
+  function captureOffFieldCds(m, why) {
+    if (!m || !m.actor || m.dead || why === "dead" || why === "dead-end") return 0;
+    var a = m.actor;
+    m.offFieldElapsedSec = 0;
+    var trigMap = {};
+    var acdMap = {};
+    var trigDiag = [];
+    var acdDiag = [];
+    var nodes = collectAllTriggerNodes(a);
+    for (var i = 0; i < nodes.length; i++) {
+      var tn = nodes[i];
+      if (!tn) continue;
+      var id = 0;
+      try { id = num(tn.Id) | 0; } catch (eId) { id = 0; }
+      var info = readTriggerNodeCd(tn);
+      if (info && info.val > 0.05) {
+        var key = id > 0 ? String(id) : ptr(tn);
+        trigMap[key] = { node: tn, hi: info.hi, hiMax: info.hiMax, cd: info.cd, cdMax: info.cdMax, val: info.val };
+        if (trigDiag.length < 8) trigDiag.push(key + "=" + info.cd.toFixed(1) + (info.hi > 0.05 ? ("+h" + info.hi.toFixed(1)) : "") + "/" + info.cdMax.toFixed(1));
+      }
+    }
+    if (a.ActionCountDown && typeof a.ActionCountDown.GetCountDown === "function") {
+      var scannedAcd = false;
+      try {
+        var acdCnt = num(a.ActionCountDown.Count) | 0;
+        if (acdCnt > 0 && typeof a.ActionCountDown.get_Item === "function") {
+          scannedAcd = true;
+          for (var ci = 0; ci < acdCnt; ci++) {
+            var it = a.ActionCountDown.get_Item(ci);
+            if (!it) continue;
+            var ik = it.ID ? String(it.ID) : "";
+            var iv = fp(it.Time);
+            if (ik && isFinite(iv) && iv > 0.05) {
+              acdMap[ik] = iv;
+              if (acdDiag.length < 8) acdDiag.push(ik + "=" + iv.toFixed(1));
+            }
+          }
+        }
+      } catch (eScA) { scannedAcd = false; }
+      if (!scannedAcd) {
+        for (var ai = 0; ai < OFF_FIELD_ACD_KEYS.length; ai++) {
+          var ak = OFF_FIELD_ACD_KEYS[ai];
+          try {
+            var av = fp(a.ActionCountDown.GetCountDown(ak));
+            if (isFinite(av) && av > 0.05) {
+              acdMap[ak] = av;
+              if (acdDiag.length < 8) acdDiag.push(ak + "=" + av.toFixed(1));
+            }
+          } catch (eAc) { }
+        }
+      }
+    }
+    m.offFieldTrigCd = trigMap;
+    m.offFieldAcd = acdMap;
+    if (why !== "roster" && trigDiag.length) {
+      log("offcd capture slot=" + m.idx + " id=" + m.id + " why=" + (why || "-") +
+          " trig=[" + trigDiag.join(",") + "]" +
+          (acdDiag.length ? (" acd=[" + acdDiag.join(",") + "]") : ""));
+    }
+    return trigDiag.length + acdDiag.length;
+  }
+  function isBattlePausedForPerf() {
+    try {
+      if (S.__dbmCache === undefined) {
+        try { S.__dbmCache = req("DataBinding") || null; } catch (eD0) { S.__dbmCache = null; }
+      }
+      var DB = S.__dbmCache && S.__dbmCache.DB;
+      return !!(DB && DB.Battle && DB.Battle.Pause && DB.Battle.Pause.Value);
+    } catch (ePz) { return false; }
+  }
+  function offFieldCdTick(battle) {
+    try {
+      var now = nowMs();
+      var prev = S.__offFieldLastMs || 0;
+      S.__offFieldLastMs = now;
+      if (!prev || !battle || !S.members || S.members.length <= 1) return 0;
+      var dt = (now - prev) / 1000;
+      if (!(dt > 0) || dt > 0.25) return 0;
+      var stRun = 1;
+      try { stRun = num(CS.GamePlay.BattleState.Run); } catch (eR) { stRun = 1; }
+      if (num(battle.BattleState) !== stRun) return 0;
+      var ts = 1;
+      try { ts = num(battle.TimeScale); } catch (eTs) { ts = 1; }
+      if (ts < 0.05) return 0;
+      if (isBattlePausedForPerf()) return 0;
+      var active = curMember();
+      for (var i = 0; i < S.members.length; i++) {
+        var m = S.members[i];
+        if (!m || m.dead || !m.actor || m === active) continue;
+        var acc = (m.offFieldElapsedSec || 0) + dt;
+        m.offFieldElapsedSec = acc > 120 ? 120 : acc;
+      }
+      return 1;
+    } catch (eOt) { return 0; }
+  }
+  function countLiveMonstersForPerf(battle) {
+    try {
+      var list = battle && battle.PlayerObjMgr && battle.PlayerObjMgr.ActorList;
+      if (!list) return -1;
+      var cnt = num(list.Count) | 0;
+      var alive = 0;
+      for (var i = 0; i < cnt; i++) {
+        var en = list.get_Item(i);
+        if (en && en.IsMonster === true && !en.IsDead) alive++;
+      }
+      return alive;
+    } catch (ePmC) { return -1; }
+  }
+  function perfMonitorTick(battle) {
+    try {
+      var now = nowMs();
+      var p = S.__perf;
+      if (!p) {
+        p = S.__perf = {
+          lastMs: now, winStartMs: now, winLogStart: S.__logWrites | 0,
+          frames: 0, sumMs: 0, maxMs: 0, sp50: 0, sp100: 0, lastSpikeLogMs: 0
+        };
+        return 0;
+      }
+      var dt = now - p.lastMs;
+      p.lastMs = now;
+      if (!(dt > 0) || dt > 2000) {
+        p.winStartMs = now; p.winLogStart = S.__logWrites | 0;
+        p.frames = 0; p.sumMs = 0; p.maxMs = 0; p.sp50 = 0; p.sp100 = 0;
+        return 0;
+      }
+      var stRun = 1;
+      try { stRun = num(CS.GamePlay.BattleState.Run); } catch (eR) { stRun = 1; }
+      if (!battle || num(battle.BattleState) !== stRun) {
+        p.winStartMs = now; p.winLogStart = S.__logWrites | 0;
+        p.frames = 0; p.sumMs = 0; p.maxMs = 0; p.sp50 = 0; p.sp100 = 0;
+        return 0;
+      }
+      if (isBattlePausedForPerf()) {
+        p.winStartMs = now; p.winLogStart = S.__logWrites | 0;
+        p.frames = 0; p.sumMs = 0; p.maxMs = 0; p.sp50 = 0; p.sp100 = 0;
+        return 0;
+      }
+      p.frames++;
+      p.sumMs += dt;
+      if (dt > p.maxMs) p.maxMs = dt;
+      if (dt >= 50) p.sp50++;
+      if (dt >= 100) p.sp100++;
+      if (dt >= 80 && (now - p.lastSpikeLogMs) >= 1500) {
+        p.lastSpikeLogMs = now;
+        var curM = curMember();
+        var swAgo = S.__lastSwitchMs > 0 ? Math.round(now - S.__lastSwitchMs) : -1;
+        var winLogs = (S.__logWrites | 0) - p.winLogStart;
+        var avgSp = p.sumMs > 0 ? (p.frames * 1000 / p.sumMs) : 0;
+        var nEn = countLiveMonstersForPerf(battle);
+        var rm = "";
+        try { rm = cpRoomKeyOf() || ""; } catch (eRm) { rm = ""; }
+        log("perf spike dt=" + Math.round(dt) + "ms avg=" + avgSp.toFixed(1) + "fps" +
+            " active=" + (curM ? (curM.idx + "(" + curM.id + ")") : "?") +
+            " members=" + (S.members ? S.members.length : 0) +
+            " enemies=" + nEn +
+            " logN=" + winLogs +
+            " swAgo=" + swAgo + "ms" +
+            (rm ? (" room=" + rm) : ""));
+      }
+      var elapsed = now - p.winStartMs;
+      if (elapsed >= 10000) {
+        if (p.frames >= 30 && p.sumMs > 0) {
+          var avgFps = p.frames * 1000 / p.sumMs;
+          if (avgFps < 55 || p.maxMs >= 45) {
+            var curM2 = curMember();
+            var winLogs2 = (S.__logWrites | 0) - p.winLogStart;
+            log("perf win=" + (elapsed / 1000).toFixed(1) + "s avg=" + avgFps.toFixed(1) + "fps" +
+                " max=" + Math.round(p.maxMs) + "ms" +
+                " sp50=" + p.sp50 + " sp100=" + p.sp100 +
+                " logN=" + winLogs2 +
+                " active=" + (curM2 ? curM2.id : "?") +
+                " members=" + (S.members ? S.members.length : 0) +
+                " enemies=" + countLiveMonstersForPerf(battle));
+          }
+        }
+        p.winStartMs = now; p.winLogStart = S.__logWrites | 0;
+        p.frames = 0; p.sumMs = 0; p.maxMs = 0; p.sp50 = 0; p.sp100 = 0;
+      }
+      return 1;
+    } catch (ePm) { return 0; }
+  }
+  function applyOffFieldCds(m, why) {
+    try {
+      if (!m || !m.actor || m.dead) return 0;
+      var dtSec = m.offFieldElapsedSec || 0;
+      var trigMap = m.offFieldTrigCd;
+      var acdMap = m.offFieldAcd;
+      m.offFieldElapsedSec = 0;
+      m.offFieldTrigCd = null;
+      m.offFieldAcd = null;
+      if (why === "room" || why === "roster" || why === "sl-reload") return 0;
+      if (dtSec < 0.05) {
+        if (trigMap && Object.keys(trigMap).length > 0) {
+          log("offcd skip-dt slot=" + m.idx + " id=" + m.id + " dt=" + dtSec.toFixed(3) + "s why=" + (why || "-") + " trig=" + Object.keys(trigMap).length);
+        }
+        return 0;
+      }
+      var a = m.actor;
+      var advTrig = [];
+      var trigMoved = 0, trigZero = 0, trigFail = 0, trigMiss = 0, trigTotal = 0;
+      if (trigMap) {
+        var tks = Object.keys(trigMap);
+        trigTotal = tks.length;
+        for (var i = 0; i < tks.length; i++) {
+          var tk = tks[i];
+          var rec = trigMap[tk];
+          if (!rec) { trigMiss++; continue; }
+          var liveNode = null;
+          var tkNum = num(tk) | 0;
+          if (tkNum > 0 && a.TriggerMgr && typeof a.TriggerMgr.FindTrigger === "function") {
+            try { liveNode = a.TriggerMgr.FindTrigger(tkNum, true); } catch (eLn) { liveNode = null; }
+          }
+          var targetNode = liveNode || rec.node;
+          if (!targetNode) { trigMiss++; continue; }
+          var cur = readTriggerNodeCd(targetNode);
+          if (!cur || cur.val <= 0.05) { trigZero++; continue; }
+          /* Only decrement when the timer stayed frozen while benched (never double-subtract) */
+          if (cur.val < rec.val - 0.08) { trigMoved++; continue; }
+          var rem = dtSec;
+          var nextHi = cur.hi;
+          var nextCd = cur.cd;
+          if (nextHi > 0) {
+            if (nextHi > rem) { nextHi -= rem; rem = 0; }
+            else { rem -= nextHi; nextHi = 0; }
+          }
+          if (nextCd > 0 && rem > 0) {
+            nextCd = Math.max(0, nextCd - rem);
+          }
+          if (writeTriggerNodeCd(targetNode, nextHi, cur.hiMax || rec.hiMax, nextCd, cur.cdMax || rec.cdMax)) {
+            advTrig.push(tk + ":" + cur.cd.toFixed(1) + "->" + nextCd.toFixed(1));
+          } else {
+            trigFail++;
+          }
+        }
+      }
+      var advAcd = [];
+      var acdMoved = 0, acdZero = 0, acdTotal = 0;
+      if (acdMap && a.ActionCountDown && typeof a.ActionCountDown.GetCountDown === "function" && typeof a.ActionCountDown.SetCountDown === "function") {
+        var aks = Object.keys(acdMap);
+        acdTotal = aks.length;
+        for (var ai = 0; ai < aks.length; ai++) {
+          var ak = aks[ai];
+          var snapA = acdMap[ak];
+          var curA = 0;
+          try { curA = fp(a.ActionCountDown.GetCountDown(ak)); } catch (eGa) { curA = 0; }
+          if (curA <= 0.05) { acdZero++; continue; }
+          if (curA < snapA - 0.08) { acdMoved++; continue; }
+          var nextA = Math.max(0, curA - dtSec);
+          try {
+            a.ActionCountDown.SetCountDown(ak, f2(nextA));
+            advAcd.push(ak + ":" + curA.toFixed(1) + "->" + nextA.toFixed(1));
+          } catch (eSa) { }
+        }
+      }
+      var steppedSkill = 0;
+      if (a.SkillMgr && typeof a.SkillMgr.DoUpdate === "function") {
+        var rem = Math.min(dtSec, 60);
+        while (rem > 0.001) {
+          var step = rem > 0.25 ? 0.25 : rem;
+          try { a.SkillMgr.DoUpdate(f2(step)); steppedSkill += step; } catch (eSm) { break; }
+          rem -= step;
+        }
+      }
+      if (advTrig.length || advAcd.length) {
+        log("offcd apply slot=" + m.idx + " id=" + m.id + " dt=" + dtSec.toFixed(1) + "s" +
+            (advTrig.length ? (" trig=[" + advTrig.join(",") + "]") : "") +
+            (advAcd.length ? (" acd=[" + advAcd.join(",") + "]") : "") +
+            (steppedSkill > 0 ? (" skillDt=" + steppedSkill.toFixed(1)) : ""));
+      } else if (trigTotal > 0 || (acdTotal > 0 && dtSec >= 0.5)) {
+        log("offcd skip slot=" + m.idx + " id=" + m.id + " dt=" + dtSec.toFixed(1) + "s" +
+            " trig=" + trigTotal + "(m=" + trigMoved + ",z=" + trigZero + ",f=" + trigFail + ",miss=" + trigMiss + ")" +
+            " acd=" + acdTotal + "(m=" + acdMoved + ",z=" + acdZero + ")");
+      }
+      return advTrig.length + advAcd.length;
+    } catch (eAp) { log("offcd apply EXC " + eAp); return 0; }
+  }
   function restoreJinTriggerCd(m) {
     try {
       if (!m || !m.actor || !m.actor.TriggerMgr || typeof m.actor.TriggerMgr.FindTrigger !== "function") return 0;
@@ -12767,14 +13551,14 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       try { jt.lastSuccTimes = num(tn.TriggerSuccTimes) | 0; } catch (eS) { }
       if (!(jt.cdUntilMs > 0)) return 0;
       var rem = (jt.cdUntilMs - nowMs()) / 1000;
-      if (typeof tn.SetCD === "function") {
-        if (rem > 0.05) {
-          tn.SetCD(f2(rem));
-        } else {
-          tn.SetCD(f2(0));
-          jt.cdUntilMs = 0;
-        }
-      } else if (rem <= 0.05) {
+      var cur = readTriggerNodeCd(tn);
+      var hi = cur ? cur.hi : 0;
+      var hiMax = cur ? cur.hiMax : 0;
+      var cdMax = cur ? cur.cdMax : 0;
+      if (rem > 0.05) {
+        writeTriggerNodeCd(tn, hi, hiMax, rem, cdMax);
+      } else {
+        writeTriggerNodeCd(tn, 0, hiMax, 0, cdMax);
         jt.cdUntilMs = 0;
       }
       return 1;
@@ -12871,6 +13655,24 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           stripOneHitShieldFromOthers(bid, null);
         }
       }
+      if (!isRoom) {
+        var fc = fogCarryState();
+        for (var fi = 0; fi < FOG_CARRY_BUFF_IDS.length; fi++) {
+          var fbid = FOG_CARRY_BUFF_IDS[fi];
+          var fbf = bm.Find ? bm.Find(fbid) : null;
+          if (isBuffAlive(fbf)) {
+            var remFg = fp(fbf.TimeRemain), strFg = fp(fbf.Strength), stkFg = Math.max(1, num(fbf.Stack) | 0);
+            fc.pending[fbid] = {
+              rem: (isFinite(remFg) && remFg > 0.05) ? remFg : 999,
+              str: isFinite(strFg) ? strFg : 5,
+              stk: stkFg,
+              atMs: now
+            };
+            if (typeof bm.Remove === "function") bm.Remove(fbid);
+            log("fog carry leave slot=" + pm.idx + " id=" + pm.id + " buff=" + fbid + " rem=" + fc.pending[fbid].rem.toFixed(1) + " str=" + fc.pending[fbid].str.toFixed(1));
+          }
+        }
+      }
       var jt = jinTimeState();
       if (!isRoom) {
         if (pm.actor.TriggerMgr && typeof pm.actor.TriggerMgr.FindTrigger === "function") {
@@ -12943,6 +13745,22 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         }
       }
       refreshShieldVfxOnActor(a);
+      if (!isRoom) {
+        var fcIn = fogCarryState();
+        for (var fii = 0; fii < FOG_CARRY_BUFF_IDS.length; fii++) {
+          var fbidIn = FOG_CARRY_BUFF_IDS[fii];
+          var fpend = fcIn.pending[fbidIn];
+          if (!fpend) continue;
+          delete fcIn.pending[fbidIn];
+          var elapFg = Math.max(0, (now - (fpend.atMs || now)) / 1000);
+          var remFgUse = (fpend.rem >= 500) ? fpend.rem : Math.max(0, fpend.rem - elapFg);
+          if (remFgUse > 0.05 && typeof bm.AddBuff === "function") {
+            if (bm.Find && bm.Find(fbidIn) && typeof bm.Remove === "function") bm.Remove(fbidIn);
+            bm.AddBuff(fbidIn, f2(remFgUse), f2(fpend.str), fpend.stk || 1, a);
+            log("fog carry enter slot=" + m.idx + " id=" + m.id + " buff=" + fbidIn + " rem=" + remFgUse.toFixed(1) + " str=" + fpend.str.toFixed(1));
+          }
+        }
+      }
       var jt = jinTimeState();
       if (!isRoom && jt.pending) {
         var p = jt.pending;
@@ -14884,7 +15702,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
      * showed up as "room tx begin: 0" plus "mp fill all why=room: 0" for a whole run. */
     if (!P0) {
       /* 0.4.29: used to print every frame (6840 lines in one run) -- once per 120 frames */
-      if (!S.roomSkipAt || (S.frames | 0) - S.roomSkipAt >= 120) { S.roomSkipAt = S.frames | 0; log("room tx skip reason=no-pending frames=" + (S.frames | 0)); }
+      if (!S.roomSkipAt || (S.frames | 0) - S.roomSkipAt >= 600) { S.roomSkipAt = S.frames | 0; log("room tx skip reason=no-pending frames=" + (S.frames | 0)); }
       S.roomTx = 0;
       return;
     }
@@ -15349,12 +16167,12 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   function readSwitchBindings() {
     try {
       var o = loadOptsCache();
-      if (o && o.customKeysExplicit && Array.isArray(o.customKeys) && o.customKeys.length === 4) {
-        return o.customKeys.slice();
+      if (o && o.customKeysExplicit && Array.isArray(o.customKeys) && o.customKeys.length >= 4) {
+        return normalizeCustomKeys(o.customKeys, o.squadKeys);
       }
       var scheme = readSwitchScheme();
-      if (LEGACY_SCHEME_KEYS[scheme]) return LEGACY_SCHEME_KEYS[scheme].slice();
-      if (o && Array.isArray(o.customKeys) && o.customKeys.length === 4) return o.customKeys.slice();
+      if (LEGACY_SCHEME_KEYS[scheme]) return normalizeCustomKeys(null, scheme);
+      if (o && Array.isArray(o.customKeys) && o.customKeys.length >= 4) return normalizeCustomKeys(o.customKeys, o.squadKeys);
     } catch (eB) { }
     return DEFAULT_CUSTOM_KEYS.slice();
   }
@@ -15366,15 +16184,36 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var altHeld = !!(K.LeftAlt !== undefined && I.GetKey(K.LeftAlt)) || !!(K.RightAlt !== undefined && I.GetKey(K.RightAlt));
       var ctrlHeld = !!(K.LeftControl !== undefined && I.GetKey(K.LeftControl)) || !!(K.RightControl !== undefined && I.GetKey(K.RightControl));
       var shiftHeld = !!(K.LeftShift !== undefined && I.GetKey(K.LeftShift)) || !!(K.RightShift !== undefined && I.GetKey(K.RightShift));
-      for (var i = 0; i < 4; i++) {
-        var sp = parseKeySpec(bindings[i]);
-        if (!sp.keyName) continue;
+      var lim = Math.min(bindings.length, S.members.length);
+      var parsed = [];
+      for (var pi = 0; pi < lim; pi++) {
+        parsed.push(parseKeySpec(bindings[pi]));
+      }
+      var targetIdx = -1;
+      for (var i = 0; i < lim; i++) {
+        var sp = parsed[i];
+        if (!sp || !sp.keyName) continue;
         if (!!sp.alt !== altHeld || !!sp.ctrl !== ctrlHeld || !!sp.shift !== shiftHeld) continue;
         var kc = K[sp.keyName];
         if (kc !== undefined && I.GetKeyDown(kc)) {
-          var m = S.members[i];
-          if (m && m !== curMember()) switchTo(m, "key" + (i + 1));
+          targetIdx = i;
+          break;
         }
+      }
+      if (targetIdx < 0 && (altHeld || ctrlHeld || shiftHeld)) {
+        for (var j = 0; j < lim; j++) {
+          var spb = parsed[j];
+          if (!spb || !spb.keyName || spb.alt || spb.ctrl || spb.shift) continue;
+          var kcb = K[spb.keyName];
+          if (kcb !== undefined && I.GetKeyDown(kcb)) {
+            targetIdx = j;
+            break;
+          }
+        }
+      }
+      if (targetIdx >= 0) {
+        var m = S.members[targetIdx];
+        if (m && m !== curMember()) switchTo(m, "key" + (targetIdx + 1));
       }
       if (I.GetKeyDown(K.F9)) {
         var cm = curMember();
@@ -15470,8 +16309,14 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return p && samePtr(p.battle, battle) ? p : null;
   }
   function rematMember(battle, idx, id) {
-    var p = rematFor(battle), row = p && p.rows[idx];
-    return row && row.id === id ? row : null;
+    var p = rematFor(battle);
+    if (!p || !p.rows) return null;
+    var row = p.rows[idx];
+    if (row && row.id === id) return row;
+    for (var i = 0; i < p.rows.length; i++) {
+      if (p.rows[i] && p.rows[i].id === id) return p.rows[i];
+    }
+    return null;
   }
   function captureRemat(battle, members) {
     var rows = [], at = nowMs();
@@ -15509,8 +16354,28 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var mp10Cap = -1; try { mp10Cap = fp(a.Attr.GetMPMax(10)); } catch (eM10) { mp10Cap = -1; }
     var at = nowMs();
     m.seatFullDone = m.normOnce = m.hpInitialized = 1;
-    m.dead = prior.dead; m.alive = !prior.dead; m.deadAtRoom = prior.deadAtRoom;
-    var hp = prior.dead ? 0 : Math.min(prior.hp, maxHp);
+    var curRk = S.roomKey || "";
+    if (!curRk && S.battle) {
+      try { var _kkCur = roomKeyOf(S.battle); if (_kkCur && _kkCur.key) curRk = _kkCur.key; } catch (eCurRk) { }
+    }
+    var mkR = (S.reviveMarks || (S.reviveMarks = {}));
+    var revBit = curRk ? (mkR[curRk] || 0) : 0;
+    var alreadyRevivedHere = !!(curRk && (revBit & (1 << m.idx)));
+    var rematRevive = !!(prior.dead && curRk && prior.deadAtRoom !== curRk && !alreadyRevivedHere);
+    var keepRevived = !!(alreadyRevivedHere && prior.dead && prior.deadAtRoom !== curRk);
+    if (rematRevive || keepRevived) {
+      var _fromRk = prior.deadAtRoom || "-";
+      m.dead = false; m.alive = true; m.deadAtRoom = undefined;
+      prior.dead = false; prior.deadAtRoom = undefined; prior.hp = 1;
+      if (rematRevive) {
+        mkR[curRk] = revBit | (1 << m.idx);
+        try { a.Attr.SetDeadHP(fpFn("FloatToFp")(0)); } catch (eDhR) { }
+        log("roster remat revive slot=" + m.idx + " id=" + m.id + " fromRoom=" + _fromRk + " toRoom=" + curRk + " hp=1");
+      }
+    } else {
+      m.dead = prior.dead; m.alive = !prior.dead; m.deadAtRoom = prior.deadAtRoom;
+    }
+    var hp = (rematRevive || keepRevived) ? 1 : (prior.dead ? 0 : Math.min(prior.hp, maxHp));
     var mp = Math.min(cap, prior.mp + (prior.recover ? Math.max(0, at - prior.at) * MP_FALLBACK_RATE / 1000 : 0));
     if (isFinite(hp) && hp >= 0 && hp !== hp0) a.Attr.SetHP(f2(hp));
     if (isFinite(mp) && mp >= 0 && mp !== mp0) a.Attr.SetMP(f2(mp), MP_SLOT);
@@ -15549,6 +16414,35 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       " mp=" + Math.round(mp0) + "->" + Math.round(live.mp) + " dead=" + (m.dead ? 1 : 0));
     return 1;
   }
+  function captureSameRunKeep(battleRef, members, reason) {
+    try {
+      var curDunBg = currentRunDungeon();
+      var isBreedRunBg = !(isTryoutSquad() || isChallengeSquad() || isBossRushSquad());
+      if (!(isBreedRunBg && curDunBg && S.intentRunDungeon && curDunBg === S.intentRunDungeon && members && isValidSquadLen(members.length))) {
+        return null;
+      }
+      captureRemat(battleRef, members);
+      var kIds = [], kRows = [];
+      for (var ki = 0; ki < members.length; ki++) {
+        var km = members[ki];
+        if (!km) continue;
+        kIds.push(km.id);
+        var rBase = (S.rosterRemat && S.rosterRemat.rows && S.rosterRemat.rows[km.idx]) ? Object.assign({}, S.rosterRemat.rows[km.idx]) : { id: km.id, dead: !!km.dead };
+        rBase.mp9 = undefined;
+        rBase.mp10 = undefined;
+        var rawFa = km.fesActor || (S.active === km.idx ? getProjection() : null);
+        rBase.fa = rawFa ? (cloneFesJsonSafe(rawFa) || rawFa) : null;
+        kRows[km.idx] = rBase;
+      }
+      if (isValidSquadLen(kIds.length)) {
+        var resKeep = { dun: curDunBg, ids: kIds, rows: kRows, sharedRes: S.sharedRes ? Object.assign({}, S.sharedRes) : null };
+        try { persistActiveRun(curDunBg, kIds); } catch (ePrBg) { }
+        log("same-run keep captured reason=" + (reason || "-") + " ids=" + kIds.join(","));
+        return resKeep;
+      }
+      return null;
+    } catch (eKsBg) { log("same-run keep capture EXC " + eKsBg); return null; }
+  }
   function staleCheck() {
     try {
       var b = S.battle; if (!b) return 0;
@@ -15578,7 +16472,9 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (bad < 0) return 0;
       log("actor stale slot=" + bad + " id=" + (members[bad] ? members[bad].id : "?") + " why=" + badWhy
           + " self=" + (S.active) + " members=" + members.length);
-      captureRemat(b, members);
+      var keepStale = captureSameRunKeep(b, members, "actor-stale:" + badWhy);
+      if (keepStale) S.sameRunKeep = keepStale;
+      else captureRemat(b, members);
       comboFinish("stale");
       S.members = []; S.stBase = {}; S.stBaseTry = {}; S.rosterEpoch = (S.rosterEpoch | 0) + 1; S.active = -1; S.builtBid = null; S.rosterSkipKey = null; S.roomKey = null;
       S.mpRec = {}; S.mpSnap = {}; S.memberPtr = {}; S.selfPtr = null; S.pendingHeavy = null; S.pendingCamDiag = null; S.skillSig = null;
@@ -15600,32 +16496,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     /* Preserve live squad order, FesActors (with all in-run potentials), and resources when
      * CreateBattle() rebuilds the Battle object inside the SAME Mind Training dungeon run
      * (e.g. crossing biomes / Reset Space while a non-1P member is active). */
-    var keepSameRun = null;
-    try {
-      var curDunBg = currentRunDungeon();
-      var isBreedRunBg = !(isTryoutSquad() || isChallengeSquad() || isBossRushSquad());
-      if (isBreedRunBg && curDunBg && S.intentRunDungeon && curDunBg === S.intentRunDungeon && S.members && S.members.length === 4) {
-        captureRemat(old || b, S.members);
-        var kIds = [], kRows = [];
-        for (var ki = 0; ki < S.members.length; ki++) {
-          var km = S.members[ki];
-          if (!km) continue;
-          kIds.push(km.id);
-          var rBase = (S.rosterRemat && S.rosterRemat.rows && S.rosterRemat.rows[km.idx]) ? Object.assign({}, S.rosterRemat.rows[km.idx]) : { id: km.id, dead: !!km.dead };
-          rBase.mp9 = undefined;
-          rBase.mp10 = undefined;
-          var rawFa = km.fesActor || (S.active === km.idx ? getProjection() : null);
-          rBase.fa = rawFa ? (cloneFesJsonSafe(rawFa) || rawFa) : null;
-          kRows[km.idx] = rBase;
-        }
-        if (kIds.length === 4) {
-          keepSameRun = { dun: curDunBg, ids: kIds, rows: kRows, sharedRes: S.sharedRes ? Object.assign({}, S.sharedRes) : null };
-          try { persistActiveRun(curDunBg, kIds); } catch (ePrBg) { }
-          log("same-run keep captured ids=" + kIds.join(","));
-        }
-      }
-    } catch (eKsBg) { log("same-run keep capture EXC " + eKsBg); keepSameRun = null; }
-    S.sameRunKeep = keepSameRun;
+    S.sameRunKeep = captureSameRunKeep(old || b, S.members, "battle-changed");
     S.battle = b;
     S.rosterRemat = null; S.mpSnap = {}; S.slCheckedDungeon = null; S.slCheckedSig = null; S.offLogged = 0; S.baseSprEntries = null; S.sharedRes = null;
     S.members = []; S.stBase = {}; S.stBaseTry = {}; S.rosterEpoch = (S.rosterEpoch | 0) + 1; S.active = -1; S.mpRec = {}; S.pendingHeavy = null; S.pendingCamDiag = null;
@@ -15829,7 +16700,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
        * exactly what a full-health member looks like, and treating it as transient froze st.hp. */
       var _capC = 0; try { var _bC = stBaseOf(m.idx); _capC = _bC ? _bC.maxHp : (st.maxHp || 0); } catch (eBC) { _capC = st.maxHp || 0; }
       if (_capC > 0 && o.maxHp < _capC * 0.8) {
-        log("st skip reason=max-collapse observed=" + Math.round(o.maxHp) + " hp=" + Math.round(o.hp) + " keep=" + Math.round(st.maxHp || 0));
+        var _tMc = nowMs();
+        S.stMcLog = S.stMcLog || {};
+        var _kMc = String(m.idx) + ":" + Math.round(o.maxHp) + ":" + Math.round(o.hp);
+        var _prevMc = S.stMcLog[_kMc];
+        if (!_prevMc || (_tMc - _prevMc.at) >= 2000) {
+          var _supMc = (_prevMc && _prevMc.sup) ? _prevMc.sup : 0;
+          S.stMcLog[_kMc] = { at: _tMc, sup: 0 };
+          log("st skip reason=max-collapse observed=" + Math.round(o.maxHp) + " hp=" + Math.round(o.hp) + " keep=" + Math.round(st.maxHp || 0) + (_supMc ? " sup=" + _supMc : ""));
+        } else {
+          _prevMc.sup = (_prevMc.sup || 0) + 1;
+        }
         return 0;
       }
       var drift = Math.max(0, (nowMs() - (st.at || 0)) / 1000);
@@ -15863,7 +16744,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (isFinite(o.mp)) {
         if (o.mp <= mpAllowed) st.mp = o.mp;
         else {
-          log("st reject mp slot=" + m.idx + " id=" + m.id + " mp=" + o.mp.toFixed(1) + " st=" + st.mp.toFixed(1));
+          var _rk = m.idx + ":" + Math.round(o.mp) + ":" + Math.round(st.mp);
+          var _rn = nowMs();
+          S.__stRejLog = S.__stRejLog || {};
+          var _prevR = S.__stRejLog[_rk];
+          if (!_prevR || (_rn - _prevR.t) >= 2000) {
+            var _sk = _prevR ? (_prevR.n | 0) : 0;
+            S.__stRejLog[_rk] = { t: _rn, n: 0 };
+            log("st reject mp slot=" + m.idx + " id=" + m.id + " mp=" + o.mp.toFixed(1) + " st=" + st.mp.toFixed(1) + (_sk > 0 ? (" sup=" + _sk) : ""));
+          } else {
+            _prevR.n = (_prevR.n | 0) + 1;
+          }
           if (o.mp < st.mp && o.maxMpCap && o.maxMpCap < st.mp) {
             log("mp jump slot=" + m.idx + " id=" + m.id + " prev=" + st.mp.toFixed(2) + " now=" + o.mp.toFixed(2) + " cap=" + Math.round(o.mpCap || 0) + " src=" + (tag || ""));
           }
@@ -15924,7 +16815,18 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       try { st.m_lastHP = -1; } catch (e1) { }
       try { st.m_lastHPMax = -1; } catch (e2) { }
       try { st.m_lastMp = -1; } catch (e3) { }
-      log("hud invalidate slot=" + (byActor(a) ? byActor(a).idx : "?") + " why=" + (why || ""));
+      var _hSlot = byActor(a) ? byActor(a).idx : "?";
+      var _hKey = _hSlot + ":" + (why || "");
+      var _hNow = nowMs();
+      S.__hudInvLog = S.__hudInvLog || {};
+      var _hPrev = S.__hudInvLog[_hKey];
+      if (!_hPrev || (_hNow - _hPrev.t) >= 500) {
+        var _hSup = _hPrev ? (_hPrev.n | 0) : 0;
+        S.__hudInvLog[_hKey] = { t: _hNow, n: 0 };
+        log("hud invalidate slot=" + _hSlot + " why=" + (why || "") + (_hSup > 0 ? (" sup=" + _hSup) : ""));
+      } else {
+        _hPrev.n = (_hPrev.n | 0) + 1;
+      }
       return 1;
     } catch (e4) { log("hud inv EXC " + e4); return 0; }
   }
@@ -15954,7 +16856,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (((S.frames | 0) - ck) < 30) return 0;
       S.hudChk[m.idx] = S.frames | 0;
       hudInvalidate(m.actor, "fallback:" + (tag || ""));
-      log("hud invalidate only slot=" + m.idx + " tag=" + (tag || ""));
+      if (tag !== "tick") {
+        log("hud invalidate only slot=" + m.idx + " tag=" + (tag || ""));
+      } else {
+        var _tHi = nowMs();
+        if (!S.hudTickLogAt || (_tHi - S.hudTickLogAt) >= 2000) {
+          S.hudTickLogAt = _tHi;
+          log("hud invalidate only slot=" + m.idx + " tag=tick");
+        }
+      }
       return 1;
     } catch (eH1) { return 0; }
   }
@@ -15963,6 +16873,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
    * "what the member had when it left" is a number we already hold (no refresh can beat us to it). */
   function hpTick() {
     try {
+      flushLog(false);
       /* re-lifecycle (3): every window that can legitimately move HP/MP must be excluded */
       if (!S.battle || S.inActivate || S.inRefresh || S.inSeat || S.inStApply ||
           S.inDie || S.inRoomTx || S.inRevive || S.inDeactivate) return 0;
@@ -15984,13 +16895,16 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           clearImmortalLock(amCur.actor, amCur, "tick");
           squadComboTick("tick");
           jinTimeTick();
+          offFieldCdTick(S.battle);
+          perfMonitorTick(S.battle);
           flaskBurstTick();
           if (((S.frames | 0) % 15) === 0) {
             sampleRoomBehit();
             syncTimeoutBuffForActor(amCur.actor, false);
+            scaleExistingMonstersIfNeeded(S.battle);
           }
         }
-      } catch (eSaf) { }
+      } catch (eSaf) { if (!S.__hpTickSafWarn) { S.__hpTickSafWarn = 1; log("hpTick saf EXC " + eSaf); } }
       try {
         var applyLockMap = function (mapName, slotNum) {
           var mpLk = S[mapName];
@@ -16152,7 +17066,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if ((S.frames - S.lastLog) >= 300) {
         S.lastLog = S.frames;
         var cm = curMember();
-        log("tick alive frames=" + S.frames + " src=" + src + " battle=" + ptr(battle) + " members=" + S.members.length + "/4 cur=" + (cm ? cm.id : "none") + " self=" + ptr(battle.PlayerSelf) + " steals=" + (S.projSteals || 0));
+        log("tick alive frames=" + S.frames + " src=" + src + " battle=" + ptr(battle) + " members=" + S.members.length + "/" + targetSquadSize() + " cur=" + (cm ? cm.id : "none") + " self=" + ptr(battle.PlayerSelf) + " steals=" + (S.projSteals || 0));
       }
       /* 0.2.9: the "last member takes over and PlayerSelf goes null" failure is silent -- PlayerSelf
        * being null kills input and UI without throwing, so poll it at a fixed cadence. */
@@ -16189,6 +17103,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         ? o.activeRuns[fKey]
         : ((o.activeRun && o.activeRun.active === 1 && num(o.activeRun.saveSlot || 0) === f) ? o.activeRun : null);
       if (!o.activeRuns || typeof o.activeRuns !== "object") o.activeRuns = {};
+      var changed = 0;
+      if (o.slotSquadSizes && typeof o.slotSquadSizes === "object") {
+        if (o.slotSquadSizes[fKey] != null) o.slotSquadSizes[tKey] = normalizeSquadSize(o.slotSquadSizes[fKey]);
+        else if (o.slotSquadSizes[tKey] != null) delete o.slotSquadSizes[tKey];
+        changed = 1;
+      }
+      if (o.slotJointMults && typeof o.slotJointMults === "object") {
+        if (o.slotJointMults[fKey] != null) o.slotJointMults[tKey] = normalizeJointMult(o.slotJointMults[fKey]);
+        else if (o.slotJointMults[tKey] != null) delete o.slotJointMults[tKey];
+        changed = 1;
+      }
       if (src) {
         var cloned = JSON.parse(JSON.stringify(src));
         cloned.saveSlot = t;
@@ -16202,6 +17127,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         delete o.activeRuns[tKey];
         cfgWriteObj(o);
         log("squad archive clone cleared stale target slot=" + t + " from solo slot=" + f);
+        return 1;
+      }
+      if (changed) {
+        cfgWriteObj(o);
+        log("squad archive clone slot-opts slot=" + f + "->" + t);
         return 1;
       }
     } catch (eCa) { log("squad archive clone EXC " + eCa); }
