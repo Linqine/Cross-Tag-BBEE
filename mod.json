@@ -1,9 +1,9 @@
 {
  "id": "cross-tag",
  "name": "Cross Tag (4-Member Tag Team + HUD)",
- "version": "1.0.2-lockon.1",
+ "version": "1.0.3",
  "author": "engineer-b",
- "description": "Self-contained 4-member local tag-team squad mod for BlazBlue Entropy Effect (Roguelike Mind Training, Squad Tryout, Squad Challenge, Squad BossRush, top-left Squad HUD, custom 4 tag keys, configurable joint multiplier, slow-motion tag toggle, experimental Optimization Mode, and multi-language UI).",
+ "description": "Self-contained 2-10 member local tag-team squad mod for BlazBlue Entropy Effect (Roguelike Mind Training, Squad Tryout, Squad Challenge, Squad BossRush, top-left Squad HUD, custom keys & cooldowns, configurable joint multiplier, Lock-On System, Master Mode, auto-sell options, Tag/Assist Optimization, and multi-language UI).",
  "gameBuilds": [
   "26424974"
  ],
@@ -41,6 +41,17 @@
      "Value": [0.0],
      "Pvpvalue": [0.0],
      "UiShowType": "CD"
+    },
+    {
+     "$new": true,
+     "Idx": 980004,
+     "Lvl": 1,
+     "Name": "local-squad: master mode atk scale",
+     "Value": [0.0],
+     "Pvpvalue": [0.0],
+     "TrigType": "BoxHit_2",
+     "OPFunc": "trLS_masterDmg",
+     "UiShowType": "HideCD"
     }
    ]
   },

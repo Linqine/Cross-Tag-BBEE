@@ -42,28 +42,55 @@
     return "@ROOT@/local_only/squad_select.json";
   })();
   var __cfgHydrated = 0;
+  function hydrateUiCfg() {
+    if (__cfgHydrated) return;
+    __cfgHydrated = 1;
+    try {
+      var IO = CS && CS.System && CS.System.IO;
+      if (IO && IO.File && IO.File.Exists && IO.File.Exists(CFG_PATH)) {
+        var o = JSON.parse(String(IO.File.ReadAllText(CFG_PATH) || "{}"));
+        if (o && typeof o === "object") {
+          if (!G.__lsSquadOptsCache) G.__lsSquadOptsCache = {};
+          var c = G.__lsSquadOptsCache;
+          if (c.lockOpacity === undefined && o.lockOpacity !== undefined) c.lockOpacity = String(o.lockOpacity);
+          if (c.lockScale === undefined && o.lockScale !== undefined) c.lockScale = String(o.lockScale);
+          if (c.lockStyle === undefined && o.lockStyle !== undefined) c.lockStyle = String(o.lockStyle).trim();
+        }
+      }
+    } catch (eHyd) { }
+  }
   function readLockOpacity() {
     try {
+      hydrateUiCfg();
       var cache = G.__lsSquadOptsCache;
       if (cache && cache.lockOpacity !== undefined) {
         var nv = Number(cache.lockOpacity);
         if (isFinite(nv)) return Math.max(0, Math.min(1, nv / 100));
       }
-      if (!__cfgHydrated) {
-        __cfgHydrated = 1;
-        var IO = CS && CS.System && CS.System.IO;
-        if (IO && IO.File && IO.File.Exists && IO.File.Exists(CFG_PATH)) {
-          var o = JSON.parse(String(IO.File.ReadAllText(CFG_PATH) || "{}"));
-          if (o && o.lockOpacity !== undefined) {
-            if (!G.__lsSquadOptsCache) G.__lsSquadOptsCache = {};
-            G.__lsSquadOptsCache.lockOpacity = String(o.lockOpacity);
-            var nv2 = Number(o.lockOpacity);
-            if (isFinite(nv2)) return Math.max(0, Math.min(1, nv2 / 100));
-          }
-        }
-      }
     } catch (eOp) { }
     return 1.0;
+  }
+  function readLockScale() {
+    try {
+      hydrateUiCfg();
+      var cache = G.__lsSquadOptsCache;
+      if (cache && cache.lockScale !== undefined) {
+        var nv = Number(cache.lockScale);
+        if (isFinite(nv)) return Math.max(0.5, Math.min(1.5, nv / 100));
+      }
+    } catch (eSc) { }
+    return 1.0;
+  }
+  function readLockStyle() {
+    try {
+      hydrateUiCfg();
+      var cache = G.__lsSquadOptsCache;
+      if (cache && cache.lockStyle !== undefined) {
+        var s = String(cache.lockStyle).trim();
+        if (s === "tri_up" || s === "tri_down" || s === "starwing") return s;
+      }
+    } catch (eSt) { }
+    return "starwing";
   }
   function log(m) {
     try { CS.System.IO.File.AppendAllText(LOGP, new Date().toISOString() + " [targetui] " + m + "\n"); } catch (e) { }
@@ -79,6 +106,12 @@
     outerRt: null,
     texInner: null,
     texOuter: null,
+    texGreenInner: null,
+    texGreenOuter: null,
+    texYellow: null,
+    texTriangle: null,
+    texEmpty: null,
+    curKey: "",
     angleIn: 0,
     angleOut: 0,
     lastMs: 0,
@@ -94,7 +127,8 @@
 
   var TEX_SIZE = 192;          // razor-sharp at 1080p/1440p with fast radial-band skip
   var BASE_SIZE_1080P = 166;   // bold readable GvG reticle size at 1080p
-  var SPEED_ROT_DEG = 34;      // clockwise cohesive rotation (negative Z in Unity 2D)
+  var TRI_BASE_SIZE_1080P = 54; // clean crisp indicator triangle size at 1080p
+  var SPEED_ROT_DEG = 0;         // static diagonal angle matching reference (no idle rotation)
   var SDF_SCALE = 0.84;        // keeps outer glow inside texture bounds without clipping
   var SNAP_MS = 160;
   var DEG2RAD = Math.PI / 180;
@@ -133,40 +167,77 @@
     return Math.sqrt(dx * dx + dy * dy) - halfThick;
   }
 
-  function buildLayerTexture(drawFn) {
-    var tex = new UE.Texture2D(TEX_SIZE, TEX_SIZE);
+  function buildLayerTexture(drawFn, minRad, label) {
+    var rMin = (minRad === undefined || minRad === null) ? 0.44 : minRad;
+    var tex = null;
+    try {
+      tex = new UE.Texture2D(TEX_SIZE, TEX_SIZE, UE.TextureFormat.RGBA32, false);
+    } catch (eFmt) {
+      tex = new UE.Texture2D(TEX_SIZE, TEX_SIZE);
+    }
     try { tex.wrapMode = UE.TextureWrapMode.Clamp; } catch (eW) { }
     try { tex.filterMode = UE.FilterMode.Bilinear; } catch (eF) { }
-    var empty = new UE.Color(0, 0, 0, 0);
     var aa = 2.0 / TEX_SIZE;
     var aaSpan = aa * 1.25;
+    var nPx = TEX_SIZE * TEX_SIZE;
+    var buf = new Uint8Array(nPx * 4);
     for (var iy = 0; iy < TEX_SIZE; iy++) {
       var y = (iy + 0.5) * 2.0 / TEX_SIZE - 1.0;
+      var rowOff = iy * TEX_SIZE * 4;
       for (var ix = 0; ix < TEX_SIZE; ix++) {
         var x = (ix + 0.5) * 2.0 / TEX_SIZE - 1.0;
         var rad = Math.sqrt(x * x + y * y);
-        if (rad < 0.44 || rad > 1.0) {
-          tex.SetPixel(ix, iy, empty);
-          continue;
-        }
+        if (rad < rMin || rad > 1.0) continue;
         var d = drawFn(x, y);
-        if (d > 0.18) {
-          tex.SetPixel(ix, iy, empty);
-          continue;
-        }
+        if (d > 0.18) continue;
         var core = Math.max(0, Math.min(1, (0 - d) / aaSpan + 0.5));
         var glow = d > 0 ? Math.exp(-d * 28.0) * 0.25 : 0;
         var a = Math.min(1, core * 0.96 + glow);
-        if (a < 0.008) {
-          tex.SetPixel(ix, iy, empty);
-          continue;
-        }
+        if (a < 0.008) continue;
+        var oi = rowOff + ix * 4;
         /* Bake pure white alpha SDF so RawImage.color smoothly tints coral-red -> flash white */
-        tex.SetPixel(ix, iy, new UE.Color(1.0, 1.0, 1.0, a));
+        buf[oi] = 255;
+        buf[oi + 1] = 255;
+        buf[oi + 2] = 255;
+        buf[oi + 3] = (a * 255 + 0.5) | 0;
       }
     }
-    tex.Apply();
+    var uploaded = false;
+    try {
+      if (typeof tex.LoadRawTextureData === "function") {
+        tex.LoadRawTextureData(buf);
+        uploaded = true;
+      }
+    } catch (eRaw1) { uploaded = false; }
+    if (!uploaded) {
+      var empty = new UE.Color(0, 0, 0, 0);
+      for (var fy = 0; fy < TEX_SIZE; fy++) {
+        var fRow = fy * TEX_SIZE * 4;
+        for (var fx = 0; fx < TEX_SIZE; fx++) {
+          var fa = buf[fRow + fx * 4 + 3];
+          if (fa === 0) tex.SetPixel(fx, fy, empty);
+          else tex.SetPixel(fx, fy, new UE.Color(1.0, 1.0, 1.0, fa / 255.0));
+        }
+      }
+    }
+    try { tex.Apply(false, true); } catch (eAp) { tex.Apply(); }
+    if (label && !S["__texLogged_" + label]) {
+      S["__texLogged_" + label] = 1;
+      log("tex built name=" + label + " sz=" + TEX_SIZE + " bulk=" + (uploaded ? 1 : 0));
+    }
     return tex;
+  }
+
+  function warmOneTexture() {
+    try {
+      if (!S.texInner || IsNull(S.texInner)) { S.texInner = buildLayerTexture(mainSdf, 0.44, "inner"); return true; }
+      if (!S.texOuter || IsNull(S.texOuter)) { S.texOuter = buildLayerTexture(pillSdf, 0.44, "outer"); return true; }
+      if (!S.texGreenInner || IsNull(S.texGreenInner)) { S.texGreenInner = buildLayerTexture(greenMainSdf, 0.44, "gInner"); return true; }
+      if (!S.texGreenOuter || IsNull(S.texGreenOuter)) { S.texGreenOuter = buildLayerTexture(greenPillSdf, 0.44, "gOuter"); return true; }
+      if (!S.texYellow || IsNull(S.texYellow)) { S.texYellow = buildLayerTexture(yellowSdf, 0.0, "yellow"); return true; }
+      if (!S.texTriangle || IsNull(S.texTriangle)) { S.texTriangle = buildLayerTexture(triUpSdf, 0.0, "tri"); return true; }
+    } catch (eWarm) { oops("warm", eWarm); }
+    return false;
   }
 
   function smin(a, b, k) {
@@ -219,6 +290,90 @@
     return p1 < p2 ? p1 : p2;
   }
 
+  /* Green Lock (GvG far / steep pitch reticle, polar-measured from reference):
+   * - Continuous thin outer circle with two opposing INWARD stepped U-notches (at 45° / 225°)
+   * - Bold flat-bottomed inner bar, smooth smin corner fillets, no heavy double inner arcs */
+  function greenMainSdf(x, y) {
+    var RO = 0.990 * SDF_SCALE;
+    var RI = 0.818 * SDF_SCALE;
+    var HW_OUT = 0.028 * SDF_SCALE;
+    var HW_IN = 0.058 * SDF_SCALE;
+    var HW_WALL = 0.028 * SDF_SCALE;
+    var d = sdArc(x, y, RO, HW_OUT, 135.0, 72.5);
+    var d2 = sdArc(x, y, RO, HW_OUT, 315.0, 72.5);
+    if (d2 < d) d = d2;
+
+    var centers = [45.0, 225.0];
+    for (var ci = 0; ci < centers.length; ci++) {
+      var c = centers[ci];
+      var dn = sdArc(x, y, RI, HW_IN, c, 11.8);
+      for (var si = 0; si < 2; si++) {
+        var sgn = si === 0 ? -1.0 : 1.0;
+        var pa = pt(RI, c + sgn * 15.0);
+        var pb = pt(RO, c + sgn * 16.5);
+        var wall = sdSeg(x, y, pa[0], pa[1], pb[0], pb[1]) - HW_WALL;
+        dn = smin(dn, wall, 0.018 * SDF_SCALE);
+      }
+      d = smin(d, dn, 0.018 * SDF_SCALE);
+    }
+    return d;
+  }
+
+  /* Short floating capsule bar aligned along the outer ring gap above each inward notch */
+  function greenPillSdf(x, y) {
+    var RP = 0.972 * SDF_SCALE;
+    var HW = 0.048 * SDF_SCALE;
+    var p1 = sdArc(x, y, RP, HW, 45.0, 5.6);
+    var p2 = sdArc(x, y, RP, HW, 225.0, 5.6);
+    return p1 < p2 ? p1 : p2;
+  }
+
+  /* Yellow Lock (GvG blocked / invulnerable / un-hittable reticle):
+   * - Two thin open quarter-arc brackets (0..90° and 180..270°)
+   * - Tilted diagonal I-beam crossbar (135° <-> 315°) with perpendicular rounded T-caps */
+  function yellowSdf(x, y) {
+    var R = 0.900 * SDF_SCALE;
+    var HW_ARC = 0.027 * SDF_SCALE;
+    var HW_BAR = 0.032 * SDF_SCALE;
+    var HW_CAP = 0.028 * SDF_SCALE;
+    var d = sdArc(x, y, R, HW_ARC, 45.0, 44.0);
+    var d2 = sdArc(x, y, R, HW_ARC, 225.0, 44.0);
+    if (d2 < d) d = d2;
+
+    var len = 0.76 * SDF_SCALE;
+    var capHalf = 0.145 * SDF_SCALE;
+    var a1 = pt(len, 135.0);
+    var a2 = pt(len, 315.0);
+    var bar = sdSeg(x, y, a1[0], a1[1], a2[0], a2[1]) - HW_BAR;
+    /* Perpendicular unit vector to 135° (cos=-s, sin=s) is 45° (cos=s, sin=s) */
+    var invS = Math.SQRT1_2;
+    var c1 = sdSeg(x, y, a1[0] - invS * capHalf, a1[1] - invS * capHalf, a1[0] + invS * capHalf, a1[1] + invS * capHalf) - HW_CAP;
+    var c2 = sdSeg(x, y, a2[0] - invS * capHalf, a2[1] - invS * capHalf, a2[0] + invS * capHalf, a2[1] + invS * capHalf) - HW_CAP;
+    var cross = smin(bar, c1, 0.026 * SDF_SCALE);
+    cross = smin(cross, c2, 0.026 * SDF_SCALE);
+    return cross < d ? cross : d;
+  }
+
+  /* Crisp rounded-corner upward equilateral triangle SDF (rotated 180° for tri_down) */
+  function triUpSdf(x, y) {
+    var r = 0.60;
+    var k = Math.sqrt(3.0);
+    var px = Math.abs(x);
+    var py = y + 0.14;
+    px -= r;
+    py += r / k;
+    if (px + k * py > 0.0) {
+      var nx = (px - k * py) * 0.5;
+      var ny = (-k * px - py) * 0.5;
+      px = nx;
+      py = ny;
+    }
+    var cl = Math.max(-2.0 * r, Math.min(0.0, px));
+    px -= cl;
+    var d = -Math.sqrt(px * px + py * py) * (py < 0 ? -1.0 : 1.0);
+    return d - 0.055; // clean subtle corner bevel
+  }
+
   function makeNode(name, parent) {
     var go = new UE.GameObject(name);
     var rt = go.AddComponent(typeOf(UE.RectTransform));
@@ -237,9 +392,13 @@
       try { if (ui.CsObj && !IsNull(ui.CsObj)) uiRt = ui.CsObj.transform; } catch (eC) { }
       if (!uiRt || IsNull(uiRt)) { try { uiRt = ui.transform; } catch (eT) { } }
       if (!uiRt || IsNull(uiRt)) { oops("no-parent", "ui.CsObj.transform missing"); return false; }
-      /* Reuse textures across BattleUI rebuilds */
-      if (!S.texInner || IsNull(S.texInner)) S.texInner = buildLayerTexture(mainSdf);
-      if (!S.texOuter || IsNull(S.texOuter)) S.texOuter = buildLayerTexture(pillSdf);
+      /* Reuse textures across BattleUI rebuilds (pre-warmed 1/frame while idle) */
+      if (!S.texInner || IsNull(S.texInner)) S.texInner = buildLayerTexture(mainSdf, 0.44, "inner");
+      if (!S.texOuter || IsNull(S.texOuter)) S.texOuter = buildLayerTexture(pillSdf, 0.44, "outer");
+      if (!S.texGreenInner || IsNull(S.texGreenInner)) S.texGreenInner = buildLayerTexture(greenMainSdf, 0.44, "gInner");
+      if (!S.texGreenOuter || IsNull(S.texGreenOuter)) S.texGreenOuter = buildLayerTexture(greenPillSdf, 0.44, "gOuter");
+      if (!S.texYellow || IsNull(S.texYellow)) S.texYellow = buildLayerTexture(yellowSdf, 0.0, "yellow");
+      if (!S.texTriangle || IsNull(S.texTriangle)) S.texTriangle = buildLayerTexture(triUpSdf, 0.0, "tri");
 
       var rootRt = makeNode("CrossTagTargetReticle", uiRt);
       /* Keep reticle behind HUD buttons / modals so menus always stay readable */
@@ -314,25 +473,34 @@
       var T = G.__lsTarget;
       if (!T || typeof T.hasMark !== "function" || !T.hasMark()) {
         if (S.root && !IsNull(S.root) && S.root.activeSelf) S.root.SetActive(false);
+        warmOneTexture();
         S.lastMs = nowMs();
         return;
       }
       var opacityMul = readLockOpacity();
-      if (opacityMul <= 0.001) {
+      if (opacityMul <= 0.001 || (typeof T.isUiHidden === "function" && T.isUiHidden())) {
         if (S.root && !IsNull(S.root) && S.root.activeSelf) S.root.SetActive(false);
         S.lastMs = nowMs();
         return;
       }
       if (!ensureReticle(ui)) return;
 
-      var pos = T.getPos();
+      var style = readLockStyle();
+      var scaleMul = readLockScale();
+      var bounds = (typeof T.getBounds === "function") ? T.getBounds() : null;
+      var pos = bounds ? bounds.center : T.getPos();
       var cam = resolveWorldCamera();
       if (!pos || !cam || IsNull(cam)) {
         if (S.root.activeSelf) S.root.SetActive(false);
         return;
       }
 
-      var vp = cam.WorldToViewportPoint(V3(pos.x, pos.y, 0));
+      var anchorWorld = pos;
+      if (style === "tri_up" && bounds && bounds.bottom) anchorWorld = bounds.bottom;
+      else if (style === "tri_down" && bounds && bounds.top) anchorWorld = bounds.top;
+
+      var vz = (anchorWorld && isFinite(anchorWorld.z)) ? anchorWorld.z : (pos && isFinite(pos.z) ? pos.z : 0);
+      var vp = cam.WorldToViewportPoint(V3(anchorWorld.x, anchorWorld.y, vz));
       if (!vp || vp.z < 0 || !isFinite(vp.x) || !isFinite(vp.y)) {
         if (S.root.activeSelf) S.root.SetActive(false);
         return;
@@ -355,14 +523,40 @@
       var stepSec = S.lastMs > 0 ? Math.min(0.1, Math.max(0, (clk - S.lastMs) / 1000)) : 0.016;
       S.lastMs = clk;
 
-      /* Cohesive clockwise GvG rotation (pills stay locked inside the two U-notches) */
-      S.angleIn = (S.angleIn - SPEED_ROT_DEG * stepSec) % 360;
+      /* Resolve current lock state: red (close & clear) / green (far or steep angle) / yellow (invuln or wall-blocked) */
+      var mode = (typeof T.getLockColor === "function") ? T.getLockColor() : "red";
+      if (mode !== "green" && mode !== "yellow") mode = "red";
+      var key = style + ":" + mode;
+      if (S.curKey !== key) {
+        S.curKey = key;
+        if (style === "tri_up" || style === "tri_down") {
+          S.innerImg.texture = S.texTriangle;
+          S.outerImg.gameObject.SetActive(false);
+        } else if (mode === "green") {
+          S.innerImg.texture = S.texGreenInner;
+          S.outerImg.texture = S.texGreenOuter;
+          S.outerImg.gameObject.SetActive(true);
+        } else if (mode === "yellow") {
+          S.innerImg.texture = S.texYellow;
+          S.outerImg.gameObject.SetActive(false);
+        } else {
+          S.innerImg.texture = S.texInner;
+          S.outerImg.texture = S.texOuter;
+          S.outerImg.gameObject.SetActive(true);
+        }
+      }
 
-      /* Base scale matches canvas height cleanly */
-      var baseSz = Math.max(118, Math.min(240, BASE_SIZE_1080P * (rh / 1080)));
+      var isTri = (style === "tri_up" || style === "tri_down");
 
-      /* Snappy lock/switch pop (1.45x -> 1.0x cubic ease-out over 160ms) */
+      /* Base scale matches canvas height and user lockScale (50%..150%) cleanly */
+      var rhRatio = rh / 1080;
+      var baseSz = isTri
+        ? (Math.max(36, Math.min(84, TRI_BASE_SIZE_1080P * rhRatio)) * scaleMul)
+        : (Math.max(118, Math.min(240, BASE_SIZE_1080P * rhRatio)) * scaleMul);
+
+      /* Snappy lock/switch pop (1.45x -> 1.0x over 160ms) + crisp state-switch micro-pop */
       var snapAge = T.getSnapAge ? T.getSnapAge() : 9999;
+      var chgAge = T.getStateChangeAge ? T.getStateChangeAge() : 9999;
       var snapScale = 1;
       var flash = 0;
       if (snapAge < SNAP_MS) {
@@ -371,6 +565,12 @@
         var ease = inv * inv * inv;
         snapScale = 1 + 0.45 * ease;
         flash = ease;
+      } else if (chgAge < 120) {
+        var u2 = Math.max(0, Math.min(1, chgAge / 120));
+        var inv2 = 1 - u2;
+        var ease2 = inv2 * inv2;
+        snapScale = 1 + 0.16 * ease2;
+        flash = 0.65 * ease2;
       }
 
       /* Hold-E cancel shrink & fade feedback */
@@ -378,25 +578,41 @@
       var cancelScale = 1 - 0.28 * cancelP;
       var cancelAlpha = 1 - 0.55 * cancelP;
 
-      /* Subtle alive breathing pulse + pulsing outer notch pills (matches both reference frames) */
-      var breathe = 1 + 0.022 * Math.sin(clk * 0.006);
-      var finalScale = snapScale * cancelScale * breathe;
-      var pillPulse = 0.52 + 0.48 * (0.5 + 0.5 * Math.sin(clk * 0.0052));
+      /* Steady reticle in high-speed combat: only snap-in/state-change pop & hold-cancel feedback */
+      var finalScale = snapScale * cancelScale;
       var pillScale = 1 + 0.04 * flash;
 
+      var drawX = px;
+      var drawY = py;
+      if (isTri) {
+        var gap = (18 * rhRatio) + baseSz * 0.46;
+        if (style === "tri_up") drawY = py - gap;
+        else drawY = py + gap;
+      }
+
       S.rootRt.sizeDelta = V2(baseSz, baseSz);
-      S.rootRt.anchoredPosition = V2(px, py);
+      S.rootRt.anchoredPosition = V2(drawX, drawY);
       S.rootRt.localScale = V3(finalScale, finalScale, 1);
-      S.innerRt.localEulerAngles = V3(0, 0, S.angleIn);
-      S.outerRt.localEulerAngles = V3(0, 0, S.angleIn);
+      var rotZ = isTri ? (style === "tri_down" ? 180 : 0) : 0;
+      S.innerRt.localEulerAngles = V3(0, 0, rotZ);
+      S.outerRt.localEulerAngles = V3(0, 0, rotZ);
       S.outerRt.localScale = V3(pillScale, pillScale, 1);
 
-      /* Vivid GvG coral-red (#FF4856) with hot white-coral flash peak on lock/cycle */
-      var fg = 0.28 + 0.56 * flash;
-      var fb = 0.34 + 0.52 * flash;
+      /* Tint pure-white alpha SDF according to active GvG lock state */
       var alphaMul = cancelAlpha * opacityMul;
-      S.innerImg.color = new UE.Color(1.0, fg, fb, 0.96 * alphaMul);
-      S.outerImg.color = new UE.Color(1.0, Math.min(1, fg + 0.03), Math.min(1, fb + 0.03), (0.35 + 0.63 * Math.max(pillPulse, flash)) * alphaMul);
+      var cr = 1.0, cg = 0.28, cb = 0.34;
+      if (mode === "green") {
+        cr = 0.32; cg = 1.0; cb = 0.04;
+      } else if (mode === "yellow") {
+        cr = 1.0; cg = 0.89; cb = 0.24;
+      }
+      var fr = cr + (1.0 - cr) * 0.65 * flash;
+      var fg = cg + (1.0 - cg) * 0.65 * flash;
+      var fb = cb + (1.0 - cb) * 0.65 * flash;
+      S.innerImg.color = new UE.Color(fr, fg, fb, 0.96 * alphaMul);
+      if (!isTri && mode !== "yellow") {
+        S.outerImg.color = new UE.Color(Math.min(1, fr + 0.03), Math.min(1, fg + 0.03), Math.min(1, fb + 0.03), 0.96 * alphaMul);
+      }
 
       if (!S.root.activeSelf) {
         S.root.SetActive(true);

@@ -1,12 +1,13 @@
 /* =====================================================================
- * cross-tag: Quick Sell Rewards ("简化出售确认")
+ * cross-tag: Quick Sell Rewards & Auto-Sell ("简化出售确认 / 满潜自动出售 / 自动出售策略")
  * Appended to:
  *   - data/js/window/battle/BattleChooseStrategy
  *   - data/js/window/battle/BattleChoosePotential
  *   - data/js/window/battle/BattleChoosePotential_Standard
- * When enabled via Cross Tag settings ("quickSell" === "on"), selling/
- * giving up Potentials and Tactics skips hold-to-confirm and the
- * secondary confirmation dialog.
+ * Options:
+ *   - "quickSell"        === "on": skip hold-to-confirm & secondary confirmation dialog.
+ *   - "autoSellFullPot"  === "on": auto-sell excess damage-bonus Potentials when full-potential.
+ *   - "autoSellStrategy" === "on": auto-sell obtained Tactics & upgrades (excludes Black Market).
  * ===================================================================== */
 (function () {
   "use strict";
@@ -30,13 +31,13 @@
     return "@ROOT@/local_only/squad_select.json";
   }
 
-  function isQuickSellOn() {
+  function isOptOn(key) {
     try {
-      if (G.__lsSquadOptsCache && G.__lsSquadOptsCache.quickSell !== undefined) {
-        return G.__lsSquadOptsCache.quickSell === "on";
+      if (G.__lsSquadOptsCache && G.__lsSquadOptsCache[key] !== undefined) {
+        return G.__lsSquadOptsCache[key] === "on";
       }
       if (typeof G.__lsSquad_getOpt === "function") {
-        return G.__lsSquad_getOpt("quickSell") === "on";
+        return G.__lsSquad_getOpt(key) === "on";
       }
       if (cs && cs.System && cs.System.IO && cs.System.IO.File) {
         var cfgPath = resolveCfgPath();
@@ -45,13 +46,91 @@
           var obj = txt ? JSON.parse(String(txt)) : null;
           if (obj) {
             G.__lsSquadOptsCache = G.__lsSquadOptsCache || {};
-            G.__lsSquadOptsCache.quickSell = (String(obj.quickSell) === "on") ? "on" : "off";
-            return G.__lsSquadOptsCache.quickSell === "on";
+            var keys = ["quickSell", "autoSellFullPot", "autoSellStrategy"];
+            for (var i = 0; i < keys.length; i++) {
+              var k = keys[i];
+              if (obj[k] !== undefined) G.__lsSquadOptsCache[k] = (String(obj[k]) === "on") ? "on" : "off";
+            }
+            return G.__lsSquadOptsCache[key] === "on";
           }
         }
       }
     } catch (e) { }
     return false;
+  }
+  function isQuickSellOn() { return isOptOn("quickSell"); }
+
+  function getXlsx() {
+    if (typeof Xlsx_1 !== "undefined" && Xlsx_1 && Xlsx_1.Xlsx) return Xlsx_1.Xlsx;
+    try { var m = require("Gen/Xlsx"); return m && m.Xlsx; } catch (e) { return null; }
+  }
+  function getUtil() {
+    if (typeof Util_1 !== "undefined" && Util_1 && Util_1.U) return Util_1.U;
+    try { var m = require("../../Core/Util") || require("Core/Util"); return m && m.U; } catch (e) { return null; }
+  }
+  function getBattleJs() {
+    if (typeof BattleJs_1 !== "undefined" && BattleJs_1 && BattleJs_1.default) return BattleJs_1.default;
+    try { var m = require("GamePlay/Battle/BattleJs"); return m && m.default; } catch (e) { return null; }
+  }
+  function getBreedRunBase() {
+    if (typeof BattleBreedRunBase_1 !== "undefined" && BattleBreedRunBase_1 && BattleBreedRunBase_1.default) return BattleBreedRunBase_1.default;
+    try { var m = require("GamePlay/BattleBreedRun/BattleBreedRunBase"); return m && m.default; } catch (e) { return null; }
+  }
+  function isBlackMarketStrategy(win) {
+    try {
+      // EBreedDungeonRoomType.HpShop === 17 ("黑市空间")
+      var bjs = getBattleJs();
+      var dun = (bjs && bjs.Instance && typeof bjs.Instance.TryGetBreedDungeon === "function") ? bjs.Instance.TryGetBreedDungeon() : null;
+      if (dun && dun.currentRoom && Number(dun.currentRoom.roomType) === 17) return true;
+      var brb = getBreedRunBase();
+      var bbr = brb && brb.SilentInstance;
+      if (bbr && bbr.currentRoom && Number(bbr.currentRoom.roomType) === 17) return true;
+      // EBreedDungeonDeviceType.AttrToRes === 20 (Black Market HP-max exchange devices, incl. 2016 GetSpecialBlessCount)
+      var devId = Number((win && (win.interactDeviceId || (win.strategy && win.strategy.fromDeviceId))) || 0);
+      if (devId > 0) {
+        var X = getXlsx();
+        var dConf = (X && X.BreedDungeonDeviceConf && typeof X.BreedDungeonDeviceConf.Get === "function") ? X.BreedDungeonDeviceConf.Get(devId, 3) : null;
+        if (dConf && Number(dConf.type) === 20) return true;
+      }
+    } catch (e) { }
+    return false;
+  }
+  function shouldAutoSellStrategy(win) {
+    if (!isOptOn("autoSellStrategy")) return false;
+    if (!win || !win.strategy || !Array.isArray(win.strategy.rewards) || win.strategy.rewards.length === 0) return false;
+    var Def = getBreedDefine();
+    var EMode = Def && Def.EChooseStragetyMode;
+    if (EMode && win.mode == EMode.Pvp) return false;
+    // Auto-sell obtained Tactics (PreferedBless === 1) and Tactic Upgrades (UpgradeBless === 6)
+    var rt = Number(win.strategy.rewardType);
+    if (rt !== 1 && rt !== 6) return false;
+    if (isBlackMarketStrategy(win)) return false;
+    return true;
+  }
+  function isPotentialFullDamageOnly(win) {
+    if (!win || !win.strategy || !Array.isArray(win.strategy.rewards) || win.strategy.rewards.length === 0) return false;
+    var Def = getBreedDefine();
+    var EMode = Def && Def.EChooseStragetyMode;
+    if (EMode && (win.mode == EMode.Pvp || win.mode == EMode.DeadCells)) return false;
+    // EBreedDungeonStageSelectRewardType.Potential === 3
+    if (Number(win.strategy.rewardType) !== 3) return false;
+    var X = getXlsx();
+    if (!X || !X.BaseActorPotentialConf || typeof X.BaseActorPotentialConf.Get !== "function") return false;
+    var unlocked = 0, dmgCount = 0;
+    for (var i = 0; i < win.strategy.rewards.length; i++) {
+      var r = win.strategy.rewards[i];
+      if (!r) continue;
+      // ERewardLockType.None === 0
+      var lk = Number(r.lockType || 0);
+      if (lk !== 0) continue;
+      unlocked++;
+      var pid = (r.skill && r.skill.id) ? Number(r.skill.id) : 0;
+      if (!(pid > 0)) return false;
+      var conf = X.BaseActorPotentialConf.Get(pid);
+      if (conf && conf.isDamageSkill) dmgCount++;
+      else return false;
+    }
+    return unlocked > 0 && unlocked === dmgCount;
   }
 
   function getUI() {
@@ -156,11 +235,76 @@
         throw eQ;
       }
     };
+
+    var origWaitStr = C.prototype.WaitSelectConfirm;
+    C.prototype.WaitSelectConfirm = async function () {
+      if (shouldAutoSellStrategy(this) && this.ShopDataSrc) {
+        try {
+          if (this.R && this.R.Buttons && this.R.Buttons.gameObject) this.R.Buttons.gameObject.SetActive(false);
+          var sellIdx = (typeof this.m_selectedIndex === "number" && this.m_selectedIndex >= 0) ? this.m_selectedIndex : 0;
+          var dataIdx = sellIdx;
+          try {
+            if (typeof this.GetDataIndex === "function") {
+              var di = this.GetDataIndex(sellIdx);
+              if (typeof di === "number" && di >= 0) dataIdx = di;
+            }
+          } catch (eDi) { }
+          this.__lsQuitBusy = true;
+          this.confirming = true;
+          this.m_skip = true;
+          var WU = getWindowUtil(), TU = getTextUtil(), AU = getAudioUtil();
+          if (WU && TU && typeof TU.GetGiveupResLocale === "function") {
+            WU.QueueMessages(TU.GetGiveupResLocale("Input_QuitStrategySuccess", this.strategy, true), 4, true);
+          }
+          if (typeof G.__lsSquadLog === "function") {
+            try { G.__lsSquadLog("autoSell strategy rt=" + (this.strategy ? this.strategy.rewardType : "?") + " idx=" + dataIdx); } catch (eLogS) { }
+          }
+          if (AU && typeof AU.PlaySoundUI === "function") AU.PlaySoundUI("sfx_ui_09");
+          await this.ShopDataSrc.FuncRequestConfirmSelect(this, dataIdx, true);
+          this.m_confirmSelectIndex = dataIdx;
+          try { var U0 = getUtil(); if (U0 && typeof U0.SetUIActionLock === "function") U0.SetUIActionLock(false); } catch (eUl) { }
+          return dataIdx;
+        } catch (eAs) {
+          this.__lsQuitBusy = false;
+          this.confirming = false;
+          this.m_skip = false;
+        }
+      }
+      return origWaitStr ? await origWaitStr.apply(this, arguments) : -1;
+    };
   } else if (clsName === "BattleChoosePotential") {
     var origSetContentPot = C.prototype.SetContent;
     C.prototype.SetContent = async function () {
       this.__lsQuitBusy = false;
       return origSetContentPot ? await origSetContentPot.apply(this, arguments) : undefined;
+    };
+
+    var origWaitPot = C.prototype.WaitSelectConfirm;
+    C.prototype.WaitSelectConfirm = async function () {
+      if (isOptOn("autoSellFullPot") && isPotentialFullDamageOnly(this) && this.ShopDataSrc) {
+        try {
+          var sellIdxP = (typeof this.m_selectedIndex === "number" && this.m_selectedIndex >= 0) ? this.m_selectedIndex : 0;
+          this.m_selectedIndex = sellIdxP;
+          this.__lsQuitBusy = true;
+          this.confirming = true;
+          var WUp = getWindowUtil(), TUp = getTextUtil(), AUp = getAudioUtil();
+          if (WUp && TUp && typeof TUp.GetGiveupResLocale === "function") {
+            WUp.QueueMessages(TUp.GetGiveupResLocale("Input_QuitPotentialSuccess", this.strategy, true), 4, true);
+          }
+          if (typeof G.__lsSquadLog === "function") {
+            try { G.__lsSquadLog("autoSell potential idx=" + sellIdxP); } catch (eLogP) { }
+          }
+          if (AUp && typeof AUp.PlaySoundUI === "function") AUp.PlaySoundUI("sfx_ui_09");
+          await this.ShopDataSrc.FuncRequestConfirmSelect(null, sellIdxP, true);
+          this.m_confirmSelectIndex = sellIdxP;
+          try { var U1 = getUtil(); if (U1 && typeof U1.SetUIActionLock === "function") U1.SetUIActionLock(false); } catch (eUlp) { }
+          return sellIdxP;
+        } catch (eAp) {
+          this.__lsQuitBusy = false;
+          this.confirming = false;
+        }
+      }
+      return origWaitPot ? await origWaitPot.apply(this, arguments) : -1;
     };
 
     var origOnQuitPot = C.prototype.OnQuitClick;

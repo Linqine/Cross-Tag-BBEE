@@ -51,16 +51,17 @@
   function heroNameOf(id) {
     try {
       var U = UtilU();
-      var X = req("Gen/Xlsx");
-      var conf = X && X.Xlsx && X.Xlsx.BaseActorConf ? X.Xlsx.BaseActorConf.Get(id) : null;
-      if (conf && conf.name && U && U.GetLocale) {
-        var ln = U.GetLocale(conf.name);
-        if (ln) return String(ln);
-      }
       if (U && U.GetLocale) {
         var nm = U.GetLocale("BaseActor_chs_" + id);
         if (nm && String(nm).indexOf("BaseActor_chs_") < 0) return String(nm);
       }
+      var X = req("Gen/Xlsx");
+      var conf = X && X.Xlsx && X.Xlsx.BaseActorConf ? X.Xlsx.BaseActorConf.Get(id) : null;
+      if (conf && conf.name && U && U.GetLocale) {
+        var ln = U.GetLocale(conf.name);
+        if (ln && String(ln) !== String(conf.name)) return String(ln);
+      }
+      if (conf && conf.name) return String(conf.name);
     } catch (e) { }
     return String(id);
   }

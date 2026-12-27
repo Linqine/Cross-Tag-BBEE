@@ -96,6 +96,13 @@
         mpBlue: new UE.Color(0.20, 0.62, 1.0, 1),
         mpBack: new UE.Color(0.04, 0.08, 0.16, 0.86),
         hit: new UE.Color(1, 0.85, 0.25, 0.18),
+        onFieldAccent: new UE.Color(0.22, 0.85, 1.0, 0.95),
+        tagCdVeil: new UE.Color(0.02, 0.03, 0.06, 0.56),
+        tagCdTxt: new UE.Color(1.0, 0.90, 0.45, 1.0),
+        assistPillBg: new UE.Color(0.03, 0.11, 0.18, 0.90),
+        assistCdBg: new UE.Color(0.04, 0.10, 0.18, 0.85),
+        assistCdBar: new UE.Color(0.24, 0.86, 1.0, 0.95),
+        assistCdTxt: new UE.Color(0.45, 0.92, 1.0, 1.0),
         cross: new UE.Color(0.90, 0.14, 0.12, 0.95),
         line: new UE.Color(1, 0.82, 0.35, 1)
       };
@@ -415,6 +422,28 @@
       atTopLeft(hit.rectTransform, ptX, ptY, ptSz, ptSz);
       hit.gameObject.SetActive(false);
 
+      /* On-field (assist / lingering) crisp 2px cyan bottom indicator on portrait (keeps face sharp) */
+      var onFieldBar = solid("OnFieldBar", cell, ptSz, Math.max(2, px(2)), pal().onFieldAccent);
+      atTopLeft(onFieldBar.rectTransform, ptX, ptY + ptSz - Math.max(2, px(2)), ptSz, Math.max(2, px(2)));
+      onFieldBar.gameObject.SetActive(false);
+
+      /* Tag-In CD: bottom-anchored vertical wipe veil over portrait + crisp centered gold countdown */
+      var tagVeil = solid("TagCdVeil", cell, ptSz, ptSz, pal().tagCdVeil);
+      atTopLeft(tagVeil.rectTransform, ptX, ptY, ptSz, ptSz);
+      tagVeil.gameObject.SetActive(false);
+
+      var tagTxt = null;
+      try { tagTxt = newText(ui, cell, "TagCdTxt", Math.max(11, px(15))); } catch (eTt) {}
+      if (tagTxt) {
+        tagTxt.rectTransform.SetParent(cell, false);
+        atTopLeft(tagTxt.rectTransform, ptX, ptY, ptSz, ptSz);
+        try { tagTxt.margin = new UE.Vector4(0, 0, 0, 0); } catch (eTm) {}
+        try { tagTxt.alignment = (CS.TMPro.TextAlignmentOptions.Center !== undefined) ? CS.TMPro.TextAlignmentOptions.Center : 514; } catch (eTa) {}
+        tint(tagTxt, pal().tagCdTxt);
+        tagTxt.text = "";
+        tagTxt.gameObject.SetActive(false);
+      }
+
       var hpBack = solid("HpBack", cell, barW, hpH, pal().hpBack);
       atTopLeft(hpBack.rectTransform, barX, hpY, barW, hpH);
 
@@ -457,10 +486,40 @@
         txt.text = "";
       }
 
+      /* Assist CD: dedicated slim cyan bottom gauge + top-right pill badge (zero overlap with portrait or bars) */
+      var assistBarH = Math.max(2, px(3));
+      var assistBg = solid("AssistCdBg", cell, rowW, assistBarH, pal().assistCdBg);
+      atTopLeft(assistBg.rectTransform, 0, rowH - assistBarH, rowW, assistBarH);
+      assistBg.gameObject.SetActive(false);
+
+      var assistFill = solid("AssistCdFill", cell, rowW, assistBarH, pal().assistCdBar);
+      atTopLeft(assistFill.rectTransform, 0, rowH - assistBarH, rowW, assistBarH);
+      assistFill.gameObject.SetActive(false);
+
+      var pillW = px(38), pillH = px(16);
+      var assistPill = solid("AssistCdPill", cell, pillW, pillH, pal().assistPillBg);
+      atTopLeft(assistPill.rectTransform, rowW - pillW - px(6), nameY + px(2), pillW, pillH);
+      assistPill.gameObject.SetActive(false);
+
+      var assistTxt = null;
+      try { assistTxt = newText(ui, cell, "AssistCdTxt", Math.max(9, px(11))); } catch (eAt) {}
+      if (assistTxt) {
+        assistTxt.rectTransform.SetParent(cell, false);
+        atTopLeft(assistTxt.rectTransform, rowW - pillW - px(6), nameY + px(2), pillW, pillH);
+        try { assistTxt.margin = new UE.Vector4(0, 0, 0, 0); } catch (eAm) {}
+        try { assistTxt.alignment = (CS.TMPro.TextAlignmentOptions.Center !== undefined) ? CS.TMPro.TextAlignmentOptions.Center : 514; } catch (eAa) {}
+        tint(assistTxt, pal().assistCdTxt);
+        assistTxt.text = "";
+        assistTxt.gameObject.SetActive(false);
+      }
+
       cells.push({
         root: cell.gameObject, rt: cell, bg: bg, accent: accent, headBg: headBg, head: head, hit: hit,
+        onFieldBar: onFieldBar, tagVeil: tagVeil, tagTxt: tagTxt,
+        assistBg: assistBg, assistFill: assistFill, assistPill: assistPill, assistTxt: assistTxt,
         hpBack: hpBack, fill: fill, mpBack: mpBack, mpFill: mpFill, deadx: dx, deadB1: b1, deadB2: b2, txt: txt,
-        id: null, dead: null, label: null, active: null, spriteSrc: "", stateSig: ""
+        id: null, dead: null, label: null, active: null, spriteSrc: "", stateSig: "",
+        tagTxtStr: "", assistTxtStr: ""
       });
     }
     return cells;
@@ -589,6 +648,8 @@
     var accentW = Math.max(3, px(4));
 
     S.barW = pBarW; S.hpH = pHpH; S.mpH = pMpH; S.nameSize = pNameSize;
+    S.ptX = pPtX; S.ptY = pPtY; S.ptSz = pPtSz; S.rowW = rowW; S.rowH = rowH;
+    S.assistBarH = Math.max(2, px(use2Col ? 3 : 4));
     var totalW = use2Col ? (2 * rowW + cGap) : rowW;
     var totalH = colRows * rowH + (colRows - 1) * rowGap;
     try { S.holder.sizeDelta = V2(totalW, totalH); } catch (eHsz) {}
@@ -604,6 +665,22 @@
       if (c.headBg) atTopLeft(c.headBg.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
       atTopLeft(c.head.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
       atTopLeft(c.hit.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+      var ofH = Math.max(2, px(2));
+      if (c.onFieldBar) atTopLeft(c.onFieldBar.rectTransform, pPtX, pPtY + pPtSz - ofH, pPtSz, ofH);
+      if (c.tagVeil) atTopLeft(c.tagVeil.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+      if (c.tagTxt) {
+        atTopLeft(c.tagTxt.rectTransform, pPtX, pPtY, pPtSz, pPtSz);
+        try { c.tagTxt.fontSize = Math.max(10, px(use2Col ? 12 : 15)); } catch (eTf) {}
+      }
+      if (c.assistBg) atTopLeft(c.assistBg.rectTransform, 0, rowH - S.assistBarH, rowW, S.assistBarH);
+      if (c.assistFill) atTopLeft(c.assistFill.rectTransform, 0, rowH - S.assistBarH, rowW, S.assistBarH);
+      var pW = px(use2Col ? 34 : 38), pH = px(use2Col ? 14 : 16);
+      var pX = rowW - pW - px(6), pY = pNameY + px(use2Col ? 1 : 2);
+      if (c.assistPill) atTopLeft(c.assistPill.rectTransform, pX, pY, pW, pH);
+      if (c.assistTxt) {
+        atTopLeft(c.assistTxt.rectTransform, pX, pY, pW, pH);
+        try { c.assistTxt.fontSize = Math.max(8, px(use2Col ? 9 : 11)); } catch (eAf) {}
+      }
       if (c.hpBack) atTopLeft(c.hpBack.rectTransform, pBarX, pHpY, pBarW, pHpH);
       atTopLeft(c.fill.rectTransform, pBarX, pHpY, pBarW, pHpH);
       if (c.mpBack) atTopLeft(c.mpBack.rectTransform, pBarX, pMpY, pBarW, pMpH);
@@ -644,12 +721,60 @@
         c.active = on;
         if (on || wasActive) log("squadui: cell i=" + k + " active=" + (on ? 1 : 0));
       }
+      var onField = !c.dead && !on && !!r.onField;
       c.hit.gameObject.SetActive(on);
+      if (c.onFieldBar) c.onFieldBar.gameObject.SetActive(onField);
       try { c.rt.localScale = on ? V3(1.03, 1.03, 1) : V3(1, 1, 1) } catch (e) {}
       c.deadx.gameObject.SetActive(!!c.dead);
       tint(c.bg, c.dead ? pal().cardBgDead : (on ? pal().cardBgAct : pal().cardBg));
-      tint(c.accent, c.dead ? pal().deadCross : (on ? pal().gold : pal().slate));
+      tint(c.accent, c.dead ? pal().deadCross : (on ? pal().gold : (onField ? pal().onFieldAccent : pal().slate)));
       try { tint(c.head, c.dead ? pal().deadTint : pal().white) } catch (e) {}
+
+      /* Tag-In CD: bottom-anchored vertical wipe veil over portrait + crisp centered gold countdown.
+       * Single source of truth: show only when tagCdMax > 0 and tagCdRem > 0.04 (never shows "0.0"). */
+      var tMax = (r.tagCdMax > 0) ? r.tagCdMax : 0;
+      var tRem = (!c.dead && !on && tMax > 0 && r.tagCdRem > 0.04) ? r.tagCdRem : 0;
+      var tDec = (tRem > 0) ? Math.min(99, Math.ceil(tRem * 10)) : 0;
+      var ptSzNow = S.ptSz || 52;
+      var ptXNow = S.ptX || 5;
+      var ptYNow = S.ptY || 3;
+      if (c.tagVeil) {
+        c.tagVeil.gameObject.SetActive(tDec > 0);
+        if (tDec > 0) {
+          var tPct = Math.max(0, Math.min(1, tRem / tMax));
+          var veilH = Math.max(1, Math.round(ptSzNow * tPct));
+          atTopLeft(c.tagVeil.rectTransform, ptXNow, ptYNow + ptSzNow - veilH, ptSzNow, veilH);
+        }
+      }
+      if (c.tagTxt) {
+        c.tagTxt.gameObject.SetActive(tDec > 0);
+        if (tDec > 0) {
+          var tStr = (tDec / 10).toFixed(1);
+          if (c.tagTxtStr !== tStr) { c.tagTxtStr = tStr; c.tagTxt.text = tStr; }
+        } else if (c.tagTxtStr) { c.tagTxtStr = ""; c.tagTxt.text = ""; }
+      }
+
+      /* Assist CD: slim cyan bottom gauge + top-right pill badge (never shows "0.0"). */
+      var aMax = (r.assistCdMax > 0) ? r.assistCdMax : 0;
+      var aRem = (!c.dead && aMax > 0 && r.assistCdRem > 0.04) ? r.assistCdRem : 0;
+      var aDec = (aRem > 0) ? Math.min(99, Math.ceil(aRem * 10)) : 0;
+      var aBarH = S.assistBarH || 4;
+      if (c.assistBg) c.assistBg.gameObject.SetActive(aDec > 0);
+      if (c.assistFill) {
+        c.assistFill.gameObject.SetActive(aDec > 0);
+        if (aDec > 0) {
+          var aPct = Math.max(0, Math.min(1, aRem / aMax));
+          atTopLeft(c.assistFill.rectTransform, 0, (S.rowH || 58) - aBarH, Math.max(1, Math.round((S.rowW || 242) * aPct)), aBarH);
+        }
+      }
+      if (c.assistPill) c.assistPill.gameObject.SetActive(aDec > 0);
+      if (c.assistTxt) {
+        c.assistTxt.gameObject.SetActive(aDec > 0);
+        if (aDec > 0) {
+          var aStr = (aDec / 10).toFixed(1);
+          if (c.assistTxtStr !== aStr) { c.assistTxtStr = aStr; c.assistTxt.text = aStr; }
+        } else if (c.assistTxtStr) { c.assistTxtStr = ""; c.assistTxt.text = ""; }
+      }
 
       var hpPct = (!c.dead && r.maxHp > 0) ? Math.max(0, Math.min(1, r.hp / r.maxHp)) : 0;
       c.fill.rectTransform.sizeDelta = V2(Math.max(0, barW * hpPct), hpH);
@@ -715,7 +840,7 @@
     if (S.mode === "dead") return;
     if (!S.ready) { if (!build(ui)) return }
     if (S.mode === "dead") return;
-    if ((++S.frame % 6) !== 0) return;
+    if ((++S.frame % (S.cdActive ? 2 : 6)) !== 0) return;
 
     if (!isHudEnabled()) {
       if (S.holder) { try { S.holder.gameObject.SetActive(false); } catch (eOff) {} }
@@ -760,15 +885,20 @@
       try { log("squadui: row0=" + JSON.stringify(rows[0]) + " apiActive=" + act) } catch (e) { log("squadui: row0=<unserializable> apiActive=" + act) }
     }
 
-    var sig = "", actSlot = -1, i;
+    var sig = "", actSlot = -1, i, anyCd = false;
     for (i = 0; i < rows.length; i++) {
       var r = rows[i];
       var on = rowOn(r, act);
       var hpP = (r.maxHp > 0) ? Math.round(r.hp * 100 / r.maxHp) : -1;
       var mpP = (r.maxMp > 0) ? Math.round((r.mp || 0) * 100 / r.maxMp) : -1;
-      sig += r.id + ":" + (r.alive === false ? 0 : 1) + ":" + (on ? 1 : 0) + ":" + hpP + ":" + mpP + "|";
+      var tTick = (!on && r.tagCdMax > 0 && r.tagCdRem > 0.04) ? Math.max(1, Math.ceil(r.tagCdRem * 20)) : 0;
+      var aTick = (r.assistCdMax > 0 && r.assistCdRem > 0.04) ? Math.max(1, Math.ceil(r.assistCdRem * 20)) : 0;
+      var onF = (!on && r.onField) ? 1 : 0;
+      if (tTick > 0 || aTick > 0) anyCd = true;
+      sig += r.id + ":" + (r.alive === false ? 0 : 1) + ":" + (on ? 1 : 0) + ":" + hpP + ":" + mpP + ":" + tTick + ":" + aTick + ":" + onF + "|";
       if (on) actSlot = r.slot;
     }
+    S.cdActive = anyCd;
     if (S.activeSlot !== actSlot && S.activeSlot >= 0) log("squadui: active " + S.activeSlot + "->" + actSlot);
     S.activeSlot = actSlot;
     for (i = 0; i < rows.length; i++) {
