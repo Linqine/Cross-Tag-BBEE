@@ -64,6 +64,16 @@ TRIGGER_ROWS = [
         "Pvpvalue": [0.0],
         "UiShowType": "CD",
     },
+    {
+        "Idx": 980004,
+        "Lvl": 1,
+        "Name": "cross-tag: master mode atk scale",
+        "Value": [0.0],
+        "Pvpvalue": [0.0],
+        "TrigType": "BoxHit_2",
+        "OPFunc": "trLS_masterDmg",
+        "UiShowType": "HideCD",
+    },
 ]
 
 

@@ -9,6 +9,9 @@
  *    Displays floating damage numbers via DamageNumUIRoot.Cur when hits
  *    are dealt by a lingering/off-field squad teammate whose numbers
  *    BattleUtils.ShouldShowDamageNumber suppresses after switching away.
+ * 3. trLS_masterDmg (BoxHit_2 / Idx 980004):
+ *    Scales total damage in Master Mode using a pure multiplicative
+ *    channel: K(r, N) = ((1 + 0.2 * min(N, r)) / (1 + 0.2 * N)) ^ 2.
  * ===================================================================== */
 (function () {
   if (typeof trigFuncs === "undefined") return;
@@ -162,6 +165,44 @@
       }
       if (bu && typeof bu.ShowDamageNumber === "function") {
         bu.ShowDamageNumber(dmg, posV2);
+        return true;
+      }
+      return false;
+    } catch (e) { return false; }
+  };
+
+  trigFuncs.trLS_masterDmg = function (actor, node, paramSet, hitRes) {
+    try {
+      if (!actor || !hitRes) return false;
+      var G = globalThis;
+      if (!G.__lsSquadOwns || !G.__lsMasterModeOn) return false;
+      if (typeof G.__lsMasterDmgScale !== "function") return false;
+      var att = hitRes.Attacker || actor;
+      var rc = att;
+      try { if (att && att.RootCaster) rc = att.RootCaster; } catch (eRc) { }
+      var heroId = 0;
+      try { heroId = num(rc && rc.BaseID) || num(actor.BaseID) || 0; } catch (eId) { }
+      if (!(heroId > 0)) return false;
+      var k = Number(G.__lsMasterDmgScale(heroId));
+      if (!isFinite(k) || k <= 0 || k >= 0.9999) return false;
+      if (typeof hitRes.MultiplyTotalDamageScaleBy === "function") {
+        var dBefore = NaN, dAfter = NaN;
+        try { dBefore = fpToFloat(hitRes.DamageTotal); } catch (eDb) { }
+        hitRes.MultiplyTotalDamageScaleBy(floatToFp(k));
+        try { dAfter = fpToFloat(hitRes.DamageTotal); } catch (eDa) { }
+        try {
+          if (typeof G.__lsSquadLog === "function") {
+            var rLog = (typeof G.__lsMasterRoomIndex === "function") ? G.__lsMasterRoomIndex() : 0;
+            var nLog = (typeof G.__lsMasterNonDmgCount === "function") ? G.__lsMasterNonDmgCount(heroId) : 0;
+            var seen = (G.__lsMasterHitLogSeen = G.__lsMasterHitLogSeen || {});
+            var lk = heroId + "@" + rLog;
+            if (seen[lk] !== k.toFixed(4)) {
+              seen[lk] = k.toFixed(4);
+              G.__lsSquadLog("master hit applied id=" + heroId + " r=" + rLog + " N=" + nLog + " K=" + k.toFixed(4) +
+                " dmg=" + (isFinite(dBefore) ? dBefore.toFixed(1) : "?") + "->" + (isFinite(dAfter) ? dAfter.toFixed(1) : "?"));
+            }
+          }
+        } catch (eLog) { }
         return true;
       }
       return false;

@@ -278,6 +278,7 @@
     __LOG_BUF.push(new Date().toISOString() + " squad: " + s + "\n");
     if (__LOG_BUF.length >= 64 || __LOG_URGENT_RE.test(s)) flushLog(true);
   }
+  G.__lsSquadLog = log;
   function ptr(o) { try { return "0x" + o.Pointer.ToString("X"); } catch (e) { return "?"; } }
   function num(v) { try { return Number(v); } catch (e) { return -1; } }
   function idOf(o) { try { return o ? num(o.BaseID) : 0; } catch (e) { return 0; } }
@@ -298,6 +299,9 @@
    * m_MaxMp[0] -- that is why we read 100 while the HUD showed 1000.
    * Every MP getter returns RAW fixed-point and every setter takes RAW: fp() to read, f2() to write. */
   var MP_SLOT = 2;   /* 0.3.26: measured -- the HUD bar is slot 2 (757/757 @ maxMp 1000 = 100 + MaxMpAdd2 900) */
+  /* Vanilla action logic hardcodes MP(Slot=2, Min=25, Max=9999) on Hazama (116x), Icey (20x), Pt (6x).
+   * BattleTryout's 10000 MP bar fails those checks at full MP; capping filled MP to 9990 keeps them working. */
+  var TRYOUT_MP_CAP = 9990;
   var MP_FALLBACK_RATE = 15;   /* native slot0 rate is 0; slot2 is 15/s -> configurable floor */
   /* 0.3.28 (captain, isolation experiment): native regen runs for every actor, so our dt*rate write
    * lands ON TOP of the engine's own tick -> the bar jumps to full.  Keep every probe, stop writing. */
@@ -887,15 +891,137 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   }
   G.__lsSquad_getFactors = getSquadFactors;
   var DEFAULT_CUSTOM_KEYS = [
-    "Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4", "Alt+Alpha5",
-    "Alt+Alpha6", "Alt+Alpha7", "Alt+Alpha8", "Alt+Alpha9", "Alt+Alpha0"
+    "Alpha1", "Alpha2", "Alpha3", "Alpha4", "Alpha5",
+    "Alpha6", "Alpha7", "Alpha8", "Alpha9", "Alpha0"
   ];
+  var DEFAULT_TAG_PREFIX = "none";
+  var DEFAULT_ASSIST_PREFIX = "Alt";
+  var DEFAULT_SPAWN_PHASE_DUR = "0.15";
+  var DEFAULT_TAG_CD = "1";
+  var DEFAULT_ASSIST_CD = "1";
+  function normalizeSpawnPhaseDur(v) {
+    if (v === undefined || v === null || v === "") return DEFAULT_SPAWN_PHASE_DUR;
+    var n = Number(v);
+    if (!isFinite(n)) return DEFAULT_SPAWN_PHASE_DUR;
+    if (n < 0) n = 0;
+    if (n > 0.6) n = 0.6;
+    return (Math.round(n * 20) / 20).toFixed(2);
+  }
+  function normalizeCdSec(v, fb) {
+    var d = (fb !== undefined) ? String(fb) : "1";
+    if (v === undefined || v === null || v === "") return d;
+    var n = Number(v);
+    if (!isFinite(n)) return d;
+    if (n < 0) n = 0;
+    if (n > 5) n = 5;
+    n = Math.round(n * 4) / 4;
+    if (Math.round(n * 100) % 100 === 0) return String(Math.round(n));
+    return n.toFixed(2).replace(/0$/, "");
+  }
+  function readTagCdSec() {
+    var o = loadOptsCache();
+    var n = Number(normalizeCdSec(o.tagCd, DEFAULT_TAG_CD));
+    return (isFinite(n) && n >= 0) ? n : 1;
+  }
+  function readAssistCdSec() {
+    var o = loadOptsCache();
+    var n = Number(normalizeCdSec(o.assistCd, DEFAULT_ASSIST_CD));
+    return (isFinite(n) && n >= 0) ? n : 1;
+  }
+  function startTagCd(why) {
+    var dur = readTagCdSec();
+    S.tagCdMaxMs = dur * 1000;
+    if (dur > 0) {
+      S.tagCdEndMs = nowMs() + dur * 1000;
+      log("tag cd start dur=" + dur.toFixed(1) + "s why=" + (why || "tag"));
+    } else {
+      S.tagCdEndMs = 0;
+    }
+  }
+  function tagCdRemSec() {
+    if (!S.tagCdEndMs) return 0;
+    var rem = (S.tagCdEndMs - nowMs()) / 1000;
+    return rem > 0 ? rem : 0;
+  }
+  function startAssistCd(m, why) {
+    if (!m) return;
+    var dur = readAssistCdSec();
+    S.assistCdEndMs = S.assistCdEndMs || {};
+    S.assistCdMaxMs = dur * 1000;
+    if (dur > 0) {
+      S.assistCdEndMs[m.idx] = nowMs() + dur * 1000;
+      log("assist cd start slot=" + m.idx + " id=" + m.id + " dur=" + dur.toFixed(1) + "s why=" + (why || "assist-end"));
+    } else {
+      delete S.assistCdEndMs[m.idx];
+    }
+  }
+  function assistCdRemSec(m) {
+    if (!m || !S.assistCdEndMs) return 0;
+    var end = S.assistCdEndMs[m.idx] || 0;
+    if (!end) return 0;
+    var rem = (end - nowMs()) / 1000;
+    return rem > 0 ? rem : 0;
+  }
+  function effectiveMpRate(m) {
+    var r = MP_FALLBACK_RATE;
+    try {
+      if (m && m.actor) {
+        var vm = mpOf(m.actor);
+        if (isFinite(vm.rate) && vm.rate > 0) r = Math.max(r, vm.rate);
+      }
+    } catch (eR) { }
+    try {
+      if (isTryoutSquad() && isTrainingAutoRecover()) r = Math.max(r, 100);
+    } catch (eTr) { }
+    return r;
+  }
   var LEGACY_SCHEME_KEYS = {
-    alt1234: ["Alt+Alpha1", "Alt+Alpha2", "Alt+Alpha3", "Alt+Alpha4"],
+    alt1234: ["Alpha1", "Alpha2", "Alpha3", "Alpha4"],
     num14: ["Keypad1", "Keypad2", "Keypad3", "Keypad4"],
     f14: ["F1", "F2", "F3", "F4"],
     zxcv: ["Z", "X", "C", "V"]
   };
+  function normalizePrefixKey(v, fallback) {
+    var fb = fallback !== undefined ? fallback : DEFAULT_TAG_PREFIX;
+    if (v === undefined || v === null) return fb;
+    var s = String(v).trim();
+    if (!s) return fb;
+    var low = s.toLowerCase();
+    if (low === "none") return "none";
+    if (low === "disabled" || low === "off") return "disabled";
+    if (low === "alt" || low === "leftalt" || low === "rightalt") return "Alt";
+    if (low === "ctrl" || low === "control" || low === "leftcontrol" || low === "rightcontrol") return "Ctrl";
+    if (low === "shift" || low === "leftshift" || low === "rightshift") return "Shift";
+    return s;
+  }
+  function resolvePrefixPair(tagRaw, assistRaw) {
+    var tp = normalizePrefixKey(tagRaw, DEFAULT_TAG_PREFIX);
+    var ap = normalizePrefixKey(assistRaw, DEFAULT_ASSIST_PREFIX);
+    if (tp !== "disabled" && ap !== "disabled" && tp.toLowerCase() === ap.toLowerCase()) {
+      ap = (tp === "Alt") ? "Ctrl" : (tp === "none" ? "Alt" : "none");
+    }
+    return { tag: tp, assist: ap };
+  }
+  function stripKeyModifiers(spec) {
+    if (!spec) return "";
+    var parts = String(spec).split("+");
+    var base = "";
+    for (var i = 0; i < parts.length; i++) {
+      var tk = parts[i].trim();
+      if (!tk) continue;
+      var low = tk.toLowerCase();
+      if (low === "alt" || low === "ctrl" || low === "control" || low === "shift") continue;
+      if (/^[0-9]$/.test(tk)) tk = "Alpha" + tk;
+      base = tk;
+    }
+    return base;
+  }
+  var DEFAULT_COMBO_OPT_MODE = "classic";
+  var COMBO_OPT_MODE_VALUES = ["classic", "smart", "free"];
+  function normalizeComboOptMode(v) {
+    var s = String(v === undefined || v === null ? DEFAULT_COMBO_OPT_MODE : v).trim().toLowerCase();
+    return COMBO_OPT_MODE_VALUES.indexOf(s) >= 0 ? s : DEFAULT_COMBO_OPT_MODE;
+  }
   function normalizeJointMult(v) {
     var n = Number(v);
     if (!isFinite(n) || n <= 0) return 4;
@@ -921,72 +1047,103 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return out;
   }
   function loadOptsCache() {
-    if (G.__lsSquadOptsCache) {
-      S.cfgOpts = G.__lsSquadOptsCache;
-      if (S.cfgOpts.jointMult == null) S.cfgOpts.jointMult = 4;
-      else S.cfgOpts.jointMult = normalizeJointMult(S.cfgOpts.jointMult);
-      if (S.cfgOpts.squadSize == null) S.cfgOpts.squadSize = DEFAULT_SQUAD_SIZE;
-      else S.cfgOpts.squadSize = normalizeSquadSize(S.cfgOpts.squadSize);
-      if (!S.cfgOpts.slotSquadSizes || typeof S.cfgOpts.slotSquadSizes !== "object") S.cfgOpts.slotSquadSizes = {};
-      if (!S.cfgOpts.slotJointMults || typeof S.cfgOpts.slotJointMults !== "object") S.cfgOpts.slotJointMults = {};
-      if (!S.cfgOpts.squadHud) S.cfgOpts.squadHud = "on";
-      if (!S.cfgOpts.optMode) S.cfgOpts.optMode = "off";
-      if (!S.cfgOpts.quickSell) S.cfgOpts.quickSell = "off";
-      if (!S.cfgOpts.skipHold) S.cfgOpts.skipHold = "off";
-      if (!Array.isArray(S.cfgOpts.customKeys) || S.cfgOpts.customKeys.length < MAX_SQUAD_SIZE) {
-        S.cfgOpts.customKeys = normalizeCustomKeys(S.cfgOpts.customKeys, S.cfgOpts.squadKeys);
+    var cache = G.__lsSquadOptsCache;
+    if (cache && G.__lsSquadOptsHydrated) {
+      S.cfgOpts = cache;
+      if (cache.jointMult == null) cache.jointMult = 4;
+      else cache.jointMult = normalizeJointMult(cache.jointMult);
+      if (cache.squadSize == null) cache.squadSize = DEFAULT_SQUAD_SIZE;
+      else cache.squadSize = normalizeSquadSize(cache.squadSize);
+      if (!cache.slotSquadSizes || typeof cache.slotSquadSizes !== "object") cache.slotSquadSizes = {};
+      if (!cache.slotJointMults || typeof cache.slotJointMults !== "object") cache.slotJointMults = {};
+      if (!cache.squadHud) cache.squadHud = "on";
+      if (!cache.tagOpt) cache.tagOpt = "off";
+      if (!cache.assistOpt) cache.assistOpt = "off";
+      cache.comboOptMode = normalizeComboOptMode(cache.comboOptMode);
+      if (!cache.quickSell) cache.quickSell = "off";
+      if (!cache.autoSellFullPot) cache.autoSellFullPot = "off";
+      if (!cache.autoSellStrategy) cache.autoSellStrategy = "off";
+      if (!cache.masterMode) cache.masterMode = "off";
+      if (!cache.skipHold) cache.skipHold = "off";
+      if (!cache.tagSlow) cache.tagSlow = "off";
+      if (!Array.isArray(cache.customKeys) || cache.customKeys.length < MAX_SQUAD_SIZE) {
+        cache.customKeys = normalizeCustomKeys(cache.customKeys, cache.squadKeys);
       }
-      return S.cfgOpts;
+      var ppCached = resolvePrefixPair(cache.tagPrefixKey, cache.assistPrefixKey);
+      cache.tagPrefixKey = ppCached.tag;
+      cache.assistPrefixKey = ppCached.assist;
+      cache.spawnPhaseDur = normalizeSpawnPhaseDur(cache.spawnPhaseDur);
+      cache.tagCd = normalizeCdSec(cache.tagCd, DEFAULT_TAG_CD);
+      cache.assistCd = normalizeCdSec(cache.assistCd, DEFAULT_ASSIST_CD);
+      return cache;
     }
-    if (S.cfgOpts) {
-      G.__lsSquadOptsCache = S.cfgOpts;
-      return S.cfgOpts;
-    }
-    S.cfgOpts = {
-      squadKeys: "alt1234",
-      customKeys: DEFAULT_CUSTOM_KEYS.slice(),
-      customKeysExplicit: false,
-      tagSlow: "off",
-      optMode: "off",
-      quickSell: "off",
-      skipHold: "off",
-      jointMult: 4,
-      squadSize: DEFAULT_SQUAD_SIZE,
-      slotSquadSizes: {},
-      slotJointMults: {},
-      squadHud: "on"
-    };
+    var base = (cache && typeof cache === "object") ? cache : (S.cfgOpts || {});
+    S.cfgOpts = base;
+    if (base.squadKeys === undefined) base.squadKeys = "alt1234";
+    if (!Array.isArray(base.customKeys) || base.customKeys.length < MAX_SQUAD_SIZE) base.customKeys = DEFAULT_CUSTOM_KEYS.slice();
+    if (base.customKeysExplicit === undefined) base.customKeysExplicit = false;
+    if (base.tagPrefixKey === undefined) base.tagPrefixKey = DEFAULT_TAG_PREFIX;
+    if (base.assistPrefixKey === undefined) base.assistPrefixKey = DEFAULT_ASSIST_PREFIX;
+    if (base.spawnPhaseDur === undefined) base.spawnPhaseDur = DEFAULT_SPAWN_PHASE_DUR;
+    if (base.tagCd === undefined) base.tagCd = DEFAULT_TAG_CD;
+    if (base.assistCd === undefined) base.assistCd = DEFAULT_ASSIST_CD;
+    if (base.tagSlow === undefined) base.tagSlow = "off";
+    if (base.tagOpt === undefined) base.tagOpt = "off";
+    if (base.assistOpt === undefined) base.assistOpt = "off";
+    if (base.comboOptMode === undefined) base.comboOptMode = DEFAULT_COMBO_OPT_MODE;
+    if (base.quickSell === undefined) base.quickSell = "off";
+    if (base.autoSellFullPot === undefined) base.autoSellFullPot = "off";
+    if (base.autoSellStrategy === undefined) base.autoSellStrategy = "off";
+    if (base.masterMode === undefined) base.masterMode = "off";
+    if (base.skipHold === undefined) base.skipHold = "off";
+    if (base.jointMult == null) base.jointMult = 4;
+    if (base.squadSize == null) base.squadSize = DEFAULT_SQUAD_SIZE;
+    if (!base.slotSquadSizes || typeof base.slotSquadSizes !== "object") base.slotSquadSizes = {};
+    if (!base.slotJointMults || typeof base.slotJointMults !== "object") base.slotJointMults = {};
+    if (!base.squadHud) base.squadHud = "on";
     try {
       var o = cfgFileObj();
-      if (o && o.squadKeys) S.cfgOpts.squadKeys = String(o.squadKeys);
+      if (o && o.squadKeys) base.squadKeys = String(o.squadKeys);
       if (o && Array.isArray(o.customKeys) && o.customKeys.length >= 4) {
-        S.cfgOpts.customKeys = normalizeCustomKeys(o.customKeys, S.cfgOpts.squadKeys);
-        S.cfgOpts.customKeysExplicit = true;
+        base.customKeys = normalizeCustomKeys(o.customKeys, base.squadKeys);
+        base.customKeysExplicit = true;
       } else {
-        S.cfgOpts.customKeys = normalizeCustomKeys(null, S.cfgOpts.squadKeys);
+        base.customKeys = normalizeCustomKeys(null, base.squadKeys);
       }
-      if (o && o.tagSlow) S.cfgOpts.tagSlow = (String(o.tagSlow) === "on") ? "on" : "off";
-      if (o && o.optMode) S.cfgOpts.optMode = (String(o.optMode) === "on") ? "on" : "off";
-      if (o && o.quickSell) S.cfgOpts.quickSell = (String(o.quickSell) === "on") ? "on" : "off";
-      if (o && o.skipHold) S.cfgOpts.skipHold = (String(o.skipHold) === "on") ? "on" : "off";
-      if (o && o.jointMult != null) S.cfgOpts.jointMult = normalizeJointMult(o.jointMult);
-      if (o && o.squadSize != null) S.cfgOpts.squadSize = normalizeSquadSize(o.squadSize);
+      var ppLoad = resolvePrefixPair(o && o.tagPrefixKey, o && o.assistPrefixKey);
+      base.tagPrefixKey = ppLoad.tag;
+      base.assistPrefixKey = ppLoad.assist;
+      if (o && o.spawnPhaseDur !== undefined) base.spawnPhaseDur = normalizeSpawnPhaseDur(o.spawnPhaseDur);
+      if (o && o.tagCd !== undefined) base.tagCd = normalizeCdSec(o.tagCd, DEFAULT_TAG_CD);
+      if (o && o.assistCd !== undefined) base.assistCd = normalizeCdSec(o.assistCd, DEFAULT_ASSIST_CD);
+      if (o && o.tagSlow !== undefined) base.tagSlow = (String(o.tagSlow) === "on") ? "on" : "off";
+      if (o && o.tagOpt !== undefined) base.tagOpt = (String(o.tagOpt) === "on") ? "on" : "off";
+      if (o && o.assistOpt !== undefined) base.assistOpt = (String(o.assistOpt) === "on") ? "on" : "off";
+      if (o && o.comboOptMode !== undefined) base.comboOptMode = normalizeComboOptMode(o.comboOptMode);
+      if (o && o.quickSell !== undefined) base.quickSell = (String(o.quickSell) === "on") ? "on" : "off";
+      if (o && o.autoSellFullPot !== undefined) base.autoSellFullPot = (String(o.autoSellFullPot) === "on") ? "on" : "off";
+      if (o && o.autoSellStrategy !== undefined) base.autoSellStrategy = (String(o.autoSellStrategy) === "on") ? "on" : "off";
+      if (o && o.masterMode !== undefined) base.masterMode = (String(o.masterMode) === "on") ? "on" : "off";
+      if (o && o.skipHold !== undefined) base.skipHold = (String(o.skipHold) === "on") ? "on" : "off";
+      if (o && o.jointMult != null) base.jointMult = normalizeJointMult(o.jointMult);
+      if (o && o.squadSize != null) base.squadSize = normalizeSquadSize(o.squadSize);
       if (o && o.slotSquadSizes && typeof o.slotSquadSizes === "object") {
         var ssk = Object.keys(o.slotSquadSizes);
         for (var si = 0; si < ssk.length; si++) {
-          S.cfgOpts.slotSquadSizes[ssk[si]] = normalizeSquadSize(o.slotSquadSizes[ssk[si]]);
+          base.slotSquadSizes[ssk[si]] = normalizeSquadSize(o.slotSquadSizes[ssk[si]]);
         }
       }
       if (o && o.slotJointMults && typeof o.slotJointMults === "object") {
         var smk = Object.keys(o.slotJointMults);
         for (var mi = 0; mi < smk.length; mi++) {
-          S.cfgOpts.slotJointMults[smk[mi]] = normalizeJointMult(o.slotJointMults[smk[mi]]);
+          base.slotJointMults[smk[mi]] = normalizeJointMult(o.slotJointMults[smk[mi]]);
         }
       }
-      if (o && o.squadHud) S.cfgOpts.squadHud = (String(o.squadHud) === "off") ? "off" : "on";
+      if (o && o.squadHud !== undefined) base.squadHud = (String(o.squadHud) === "off") ? "off" : "on";
     } catch (eO) { }
-    G.__lsSquadOptsCache = S.cfgOpts;
-    return S.cfgOpts;
+    G.__lsSquadOptsCache = base;
+    G.__lsSquadOptsHydrated = 1;
+    return base;
   }
   function jointMult() {
     var cache = loadOptsCache();
@@ -1070,6 +1227,30 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         cache.customKeys = stored;
         cache.customKeysExplicit = true;
         cur.customKeys = stored;
+      } else if (key === "tagPrefixKey" || key === "assistPrefixKey") {
+        var fbPref = (key === "tagPrefixKey") ? DEFAULT_TAG_PREFIX : DEFAULT_ASSIST_PREFIX;
+        var otherKey = (key === "tagPrefixKey") ? "assistPrefixKey" : "tagPrefixKey";
+        var otherFb = (key === "tagPrefixKey") ? DEFAULT_ASSIST_PREFIX : DEFAULT_TAG_PREFIX;
+        stored = normalizePrefixKey(val, fbPref);
+        var otherVal = normalizePrefixKey(cache[otherKey], otherFb);
+        if (stored !== "disabled" && otherVal !== "disabled" && stored.toLowerCase() === otherVal.toLowerCase()) {
+          log("squad opt reject conflict " + key + "=" + stored + " == " + otherKey);
+          return 0;
+        }
+        cache[key] = stored;
+        cur[key] = stored;
+      } else if (key === "spawnPhaseDur") {
+        stored = normalizeSpawnPhaseDur(val);
+        cache.spawnPhaseDur = stored;
+        cur.spawnPhaseDur = stored;
+      } else if (key === "tagCd") {
+        stored = normalizeCdSec(val, DEFAULT_TAG_CD);
+        cache.tagCd = stored;
+        cur.tagCd = stored;
+      } else if (key === "assistCd") {
+        stored = normalizeCdSec(val, DEFAULT_ASSIST_CD);
+        cache.assistCd = stored;
+        cur.assistCd = stored;
       } else if (key === "squadHud") {
         stored = (val === "off" || val === false || val === "0") ? "off" : "on";
         cache.squadHud = stored;
@@ -1078,14 +1259,40 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         stored = (val === "on" || val === true || val === "1") ? "on" : "off";
         cache.tagSlow = stored;
         cur.tagSlow = stored;
-      } else if (key === "optMode") {
+      } else if (key === "tagOpt") {
         stored = (val === "on" || val === true || val === "1") ? "on" : "off";
-        cache.optMode = stored;
-        cur.optMode = stored;
+        cache.tagOpt = stored;
+        cur.tagOpt = stored;
+      } else if (key === "assistOpt") {
+        stored = (val === "on" || val === true || val === "1") ? "on" : "off";
+        cache.assistOpt = stored;
+        cur.assistOpt = stored;
+      } else if (key === "comboOptMode") {
+        stored = normalizeComboOptMode(val);
+        cache.comboOptMode = stored;
+        cur.comboOptMode = stored;
       } else if (key === "quickSell") {
         stored = (val === "on" || val === true || val === "1") ? "on" : "off";
         cache.quickSell = stored;
         cur.quickSell = stored;
+      } else if (key === "autoSellFullPot") {
+        stored = (val === "on" || val === true || val === "1") ? "on" : "off";
+        cache.autoSellFullPot = stored;
+        cur.autoSellFullPot = stored;
+      } else if (key === "autoSellStrategy") {
+        stored = (val === "on" || val === true || val === "1") ? "on" : "off";
+        cache.autoSellStrategy = stored;
+        cur.autoSellStrategy = stored;
+      } else if (key === "masterMode") {
+        if (rogueNow() || (S.members && S.members.length > 0)) {
+          log("squad opt masterMode rejected reason=in-battle");
+          return 0;
+        }
+        stored = (val === "on" || val === true || val === "1") ? "on" : "off";
+        cache.masterMode = stored;
+        cur.masterMode = stored;
+        G.__lsMasterModeOn = (stored === "on");
+        _gateAt = 0;
       } else if (key === "skipHold") {
         stored = (val === "on" || val === true || val === "1") ? "on" : "off";
         cache.skipHold = stored;
@@ -1655,6 +1862,22 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       }
     } catch (eSrP) { srSnap = null; }
     var srSig = srSnap ? (srSnap.flaskUsed + ":" + srSnap.extraFlask + ":" + srSnap.baseFlaskMax + ":" + srSnap.rebornUsed + ":" + srSnap.extraReborn + ":" + srSnap.baseRebornMax) : "";
+    var curMasterMode = (S.runMasterMode === 0 || S.runMasterMode === 1) ? S.runMasterMode : (isMasterModeOn() ? 1 : 0);
+    if (S.runMasterMode !== 0 && S.runMasterMode !== 1) S.runMasterMode = curMasterMode;
+    var mbdSnap = {};
+    var mbdSig = "";
+    try {
+      if (S.masterBlueDone && typeof S.masterBlueDone === "object") {
+        var mbdKeys = Object.keys(S.masterBlueDone).sort();
+        for (var mbi = 0; mbi < mbdKeys.length; mbi++) {
+          if (S.masterBlueDone[mbdKeys[mbi]]) {
+            mbdSnap[mbdKeys[mbi]] = 1;
+            mbdSig += (mbdSig ? "," : "") + mbdKeys[mbi];
+          }
+        }
+      }
+    } catch (eMbd) { }
+    var masterSig = curMasterMode + "|" + mbdSig;
     var useFactors = getSquadFactors();
     var facSig = "";
     try { facSig = JSON.stringify(useFactors); } catch (eFs) { facSig = ""; }
@@ -1668,7 +1891,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     if (p.fuid > 0 && curUids.indexOf(p.fuid) < 0) curUids.push(p.fuid);
     var slot0Uid = (S.members && S.members[0]) ? faUid(memberFa(S.members[0])) : 0;
-    if (S.savedRunSig === p.sig && S.savedRunKey === rk && S.savedRunIdsKey === (ids ? ids.join(",") : "") && S.savedMdSig === mdSig && S.savedFacSig === facSig && S.savedSrSig === srSig) return 1;
+    if (S.savedRunSig === p.sig && S.savedRunKey === rk && S.savedRunIdsKey === (ids ? ids.join(",") : "") && S.savedMdSig === mdSig && S.savedFacSig === facSig && S.savedSrSig === srSig && S.savedMasterSig === masterSig) return 1;
     var o = cfgFileObj() || {};
     var curSlot = activeArchiveSlot();
     var slotKey = activeSlotKey(curSlot);
@@ -1707,6 +1930,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     cps[cpKey] = {
       sig: p.sig, ts: p.ts, sd: p.sd, fuid: stableFuid, memberUids: allMemberUids, did: p.did, aid: p.aid, rk: rk,
       jointMult: effectiveJointMult(),
+      masterMode: curMasterMode, masterBlueDone: mbdSnap,
       factors: useFactors, sharedRes: srFinal, memberData: mdFinal, at: nowIso
     };
     cpOrder.push(cpKey);
@@ -1719,7 +1943,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       : ((sameRunCp && prevAr && num(prevAr.ts) > 0) ? num(prevAr.ts) : num(p.ts));
     var nextAr = {
       active: 1, saveSlot: curSlot, rootTs: rootTs, sig: p.sig, ts: p.ts, sd: p.sd, fuid: stableFuid, memberUids: allMemberUids, did: p.did, aid: p.aid, rk: rk,
-      ids: useIds, jointMult: effectiveJointMult(), factors: useFactors,
+      ids: useIds, jointMult: effectiveJointMult(), masterMode: curMasterMode, masterBlueDone: mbdSnap, factors: useFactors,
       sharedRes: srFinal, memberData: mdFinal,
       checkpoints: cps, cpOrder: cpOrder, at: nowIso
     };
@@ -1750,6 +1974,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       S.savedMdSig = mdSig;
       S.savedFacSig = facSig;
       S.savedSrSig = srSig;
+      S.savedMasterSig = masterSig;
       log("squad run persist slot=" + curSlot + " sig=" + p.sig + " rk=" + rk + " ids=" + S.savedRunIdsKey + (srSig ? (" sr=" + srSig) : ""));
       return 1;
     }
@@ -1763,10 +1988,10 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } else if (why === "clear-all") {
       S.persistBlockedDungeon = null;
     }
-    S.savedRunSig = null; S.savedRunKey = null; S.savedRunIdsKey = null; S.savedMdSig = null; S.savedFacSig = null; S.savedSrSig = null; S.slCheckedDungeon = null; S.slCheckedSig = null;
+    S.savedRunSig = null; S.savedRunKey = null; S.savedRunIdsKey = null; S.savedMdSig = null; S.savedFacSig = null; S.savedSrSig = null; S.savedMasterSig = null; S.slCheckedDungeon = null; S.slCheckedSig = null;
     S.slRestoredIds = 0; S.slMemberData = null; S.slSharedRes = null; S.slSelfAttrDiff = null; S.sameRunKeep = null;
     S.blueK0 = {}; S.blueCnt = {}; S.blueById = {}; S.blueDone = {};
-    G.__lsBlueK = {}; G.__lsBlueDone = {};
+    G.__lsBlueK = {}; G.__lsBlueDone = {}; S.masterBlueDone = {}; S.runMasterMode = null; _gateAt = 0; S.masterLogSeen = {}; G.__lsMasterHitLogSeen = {};
     var keepSettlementSnap = !!(S.__lsSettlementSnap && S.__lsSettlementSnap.locked && (!why || String(why).indexOf("breed-quit") === 0 || why === "not-rogue"));
     S.__dunResSnapMap = typeof WeakMap === "function" ? new WeakMap() : null; S.__dun92Observed = false; S.__dun113Observed = false; S.__forceRebornUsedZero = false;
     if (!keepSettlementSnap) S.__lsSettlementSnap = null;
@@ -2658,7 +2883,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (e1) { }
     return false;
   }
-  var TETHERED_BULLET_TAGS = ["feibiao", "feibiaod", "hb_sA", "HB_skill_loop", "pt_follow", "pt_follow1", "followPtDoll", "rc_follow", "rc_bats", "rc_frog", "CircleFollow", "MpFollow", "nt_follow"];
+  var TETHERED_BULLET_TAGS = ["feibiao", "feibiaod", "hb_sA", "HB_skill_loop", "pt_follow", "pt_follow1", "followPtDoll", "rc_follow", "rc_bats", "CircleFollow", "MpFollow", "nt_follow", "nt_atkF1", "nt_atkF2", "nt_atkF3"];
   function isTetheredLoopingVanillaBullet(b, hid) {
     if (!b) return false;
     var act = "";
@@ -2676,6 +2901,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { ag = num(b.ActionGroupID); } catch (eAg) { ag = 0; }
     if ((ag === 10290101 || num(hid) === 102901) && act && /^(?:d?stops?\d*|.*_loop.*)$/i.test(act)) return true;
     if ((ag === 10040101 || ag === 10040102 || num(hid) === 100401) && act && /^(?:bats(?:_stay|_Air|_AirEX|_dash|_dashEX|EX)?|frog_attackHold|pumpfollow\d*)$/i.test(act)) return true;
+    if ((ag === 10310101 || num(hid) === 103101) && act && /^(?:aF[123](?:EX|Atk(?:D)?(?:EX)?)?|F(?:EX|Atk(?:D)?(?:EX)?)?)$/i.test(act)) return true;
     if (act && /(?:follow|moonloop|pumpfollow|pump_loop|sowrd_loop|sword_loop|jn_attack3_loop|pt_SkillD_loop|CircleFollow|MpFollow)/i.test(act)) return true;
     return false;
   }
@@ -2693,12 +2919,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         try { x = (typeof list.get_Item === "function") ? list.get_Item(i) : list[i]; } catch (eG) { x = null; }
         if (!x || x === a || (byActor && byActor(x))) continue;
         try { if (x.IsDead === true) continue; } catch (eD) { }
-        var isComp = false;
+        var isGi = false, isFrog = false;
         try {
           var tm = x.TagMgr;
-          if (tm && typeof tm.HasTag === "function" && (tm.HasTag("rc_gi") || tm.HasTag("rc_frog"))) isComp = true;
+          if (tm && typeof tm.HasTag === "function") {
+            isGi = !!tm.HasTag("rc_gi");
+            isFrog = !!tm.HasTag("rc_frog");
+          }
         } catch (eT) { }
-        if (!isComp) continue;
+        if (!isGi && !isFrog) continue;
+        /* Deployed frogs (rc_frog) stay active across normal tag-out; only hide on room/roster/dead/park. */
+        if (isFrog && (active || (why !== "dead" && why !== "dead-end" && why !== "room" && why !== "roster" && why !== "park"))) continue;
         var own = false;
         try { own = !!(sameCasterActor(x.RootCaster, a) || sameCasterActor(x.Caster, a)); } catch (eO) { own = false; }
         if (!own) continue;
@@ -2716,6 +2947,128 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       }
     } catch (eL) { }
     if (changed > 0) log("rachel companions " + (active ? "show" : "hide") + " slot=" + (m ? m.idx : -1) + " n=" + changed + " why=" + (why || "-"));
+    return changed;
+  }
+  function syncCellsCompanions(a, m, active, why) {
+    if (!a) return 0;
+    var hid = (m && m.id) ? num(m.id) : idOf(a);
+    if (hid !== 103801) return 0;
+    /* Deployed ArrowTower/GinTrap/SkillA_blade/SkillA_falcon stay active across normal tag-out; only hide on room/roster/dead/park. */
+    if (!active && why !== "dead" && why !== "dead-end" && why !== "room" && why !== "roster" && why !== "park") return 0;
+    var changed = 0;
+    try {
+      var bt = S && S.battle;
+      if (!bt) return 0;
+      var seen = [];
+      var collect = function (lst) {
+        if (!lst) return;
+        var n = (lst.Count != null) ? num(lst.Count) : (Array.isArray(lst) ? lst.length : 0);
+        for (var i = 0; i < n; i++) {
+          var x = null;
+          try { x = (typeof lst.get_Item === "function") ? lst.get_Item(i) : lst[i]; } catch (eG) { x = null; }
+          if (!x || x === a || (byActor && byActor(x))) continue;
+          var dup = false;
+          for (var j = 0; j < seen.length; j++) { if (seen[j] === x) { dup = true; break; } }
+          if (!dup) seen.push(x);
+        }
+      };
+      var bm = bt.BulletMgr;
+      if (bm) {
+        if (typeof bm.GetBulletsByBaseId === "function") {
+          try { collect(bm.GetBulletsByBaseId(10380101)); } catch (eBb) { }
+        }
+        if (typeof bm.GetBulletsByCasterAndActionGroupAndTag === "function") {
+          try { collect(bm.GetBulletsByCasterAndActionGroupAndTag(a, "cellsbullet", null)); } catch (eBg) { }
+        }
+      }
+      var pm = bt.PlayerObjMgr;
+      if (pm && pm.ActorList) collect(pm.ActorList);
+      var wdEnum = null;
+      try { wdEnum = CS.GamePlay && CS.GamePlay.ActorActivity && CS.GamePlay.ActorActivity.WaitDestroy; } catch (eWdC) { }
+      for (var k = 0; k < seen.length; k++) {
+        var o = seen[k];
+        if (!o) continue;
+        try { if (o.IsDead === true) continue; } catch (eDd) { }
+        if (wdEnum !== null && wdEnum !== undefined) {
+          try { if (o.ActiveState === wdEnum) continue; } catch (eWs) { }
+        }
+        var own = false;
+        try { own = !!(sameCasterActor(o.RootCaster, a) || sameCasterActor(o.Caster, a)); } catch (eOwn) { own = false; }
+        if (!own) continue;
+        var nm = "";
+        try { nm = o.ActionMgr ? String(o.ActionMgr.CurrentActionName || "") : ""; } catch (eNm) { nm = ""; }
+        if (!/^(ArrowTower|GinTrap|SkillA_blade|SkillA_falcon)/.test(nm)) continue;
+        try {
+          if (typeof o.SetLogicActive === "function") o.SetLogicActive(!!active, !!active);
+          if (typeof o.SetRenderActive === "function") o.SetRenderActive(!!active);
+          changed++;
+        } catch (eAct) { }
+      }
+    } catch (eCells) { }
+    if (changed > 0) log("cells companions " + (active ? "show" : "hide") + " slot=" + (m ? m.idx : -1) + " n=" + changed + " why=" + (why || "-"));
+    return changed;
+  }
+  function syncTaokakaClones(a, m, active, why) {
+    if (!a) return 0;
+    var hid = (m && m.id) ? num(m.id) : idOf(a);
+    if (hid !== 100501) return 0;
+    var changed = 0;
+    var kill = (!active && (why === "dead" || why === "dead-end" || why === "room" || why === "roster"));
+    try {
+      var pm = S.battle && S.battle.PlayerObjMgr;
+      if (!pm) return 0;
+      var seen = [];
+      var collect = function (lst) {
+        if (!lst) return;
+        var n = (lst.Count != null) ? num(lst.Count) : (lst.length || 0);
+        for (var i = 0; i < n; i++) {
+          var x = null;
+          try { x = (typeof lst.get_Item === "function") ? lst.get_Item(i) : lst[i]; } catch (eG) { x = null; }
+          if (!x || x === a || (byActor && byActor(x))) continue;
+          var dup = false;
+          for (var j = 0; j < seen.length; j++) { if (seen[j] === x) { dup = true; break; } }
+          if (!dup) seen.push(x);
+        }
+      };
+      if (pm.ActorList) collect(pm.ActorList);
+      if (typeof pm.FindPlayersByRootCaster === "function") {
+        try { collect(pm.FindPlayersByRootCaster(a)); } catch (eFp) { }
+      }
+      for (var k = 0; k < seen.length; k++) {
+        var c = seen[k];
+        try { if (c.IsDead === true) continue; } catch (eD) { }
+        var isClone = false;
+        try {
+          var bm = c.BuffMgr;
+          if (bm && ((typeof bm.BuffExist === "function" && bm.BuffExist("shadow_player_tk"))
+            || (typeof bm.Find === "function" && bm.Find("shadow_player_tk")))) isClone = true;
+        } catch (eBf) { }
+        if (!isClone) continue;
+        var own = false;
+        try { own = !!(sameCasterActor(c.RootCaster, a) || sameCasterActor(c.Caster, a)); } catch (eO) { }
+        if (!own) continue;
+        try {
+          if (kill) {
+            try {
+              if (c.BuffMgr && typeof c.BuffMgr.Remove === "function") c.BuffMgr.Remove("shadow_player_tk");
+            } catch (eRm) { }
+            if (typeof c.SetLogicActive === "function") c.SetLogicActive(false, false);
+            if (typeof c.SetRenderActive === "function") c.SetRenderActive(false);
+          } else {
+            if (typeof c.SetLogicActive === "function") c.SetLogicActive(!!active, !!active);
+            if (typeof c.SetRenderActive === "function") c.SetRenderActive(!!active);
+            if (active && c.ActorPosition && typeof c.ActorPosition.SetPosition === "function") {
+              try {
+                if (a.PositionFp) c.ActorPosition.SetPosition(a.PositionFp);
+                else if (a.Position) c.ActorPosition.SetPosition(a.Position);
+              } catch (ePos) { }
+            }
+          }
+          changed++;
+        } catch (eAct) { }
+      }
+    } catch (eL) { }
+    if (changed > 0) log("taokaka clones " + (kill ? "kill" : (active ? "show" : "hide")) + " slot=" + (m ? m.idx : -1) + " n=" + changed + " why=" + (why || "-"));
     return changed;
   }
   function cleanupTetheredBulletsOnDeactivate(a, m, why) {
@@ -2738,6 +3091,22 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             own = !!(sameCasterActor(b.Caster, a) || sameCasterActor(b.RootCaster, a));
           } catch (eC) { own = false; }
           if (!own || !isTetheredLoopingVanillaBullet(b, hid)) continue;
+          /* Keep Rachel's deployed/chant bats (e.g. 山桃 bats_full -> 30+ rc_bats/bats_stay) alive across normal tag-out;
+           * still clean them up on dead / dead-end / room / roster / park. */
+          if (hid === 100401 && (why === "swap-out" || why === "deferred")) {
+            var isRcBat = false;
+            try {
+              var btm = b.TagMgr;
+              if (btm && typeof btm.HasTag === "function" && btm.HasTag("rc_bats")) isRcBat = true;
+            } catch (eRbt) { }
+            if (!isRcBat) {
+              try {
+                var bact = String((b.ActionMgr && b.ActionMgr.CurrentActionName) || "");
+                if (bact && /^bats(?:_stay|_Air|_AirEX|_dash|_dashEX|EX)?$/i.test(bact)) isRcBat = true;
+              } catch (eRba) { }
+            }
+            if (isRcBat) continue;
+          }
           try {
             if (typeof b.DeactivateOnDeadEnd === "function") b.DeactivateOnDeadEnd();
             else {
@@ -7458,12 +7827,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try {
       ensureMaxMpAdd2({ actor: a, idx: idx, id: def.id, fesActor: fa }, "create");
       var mxMp = 0; try { mxMp = fp(a.Attr.GetMPMax(MP_SLOT)); } catch (eMx) { mxMp = 0; }
+      var tgtMp = isTryoutSquad() ? Math.min(mxMp, TRYOUT_MP_CAP) : mxMp;
       var full = 0;
-      if (mxMp > 0) {
-        try { a.Attr.SetMP(f2(mxMp), MP_SLOT); full = 1; }
-        catch (eSM) { try { a.Attr.ChangeMPBy(f2(mxMp - fp(a.Attr.GetMP(MP_SLOT))), MP_SLOT); full = 1; } catch (eCM) { full = 0; } }
+      if (tgtMp > 0) {
+        try { a.Attr.SetMP(f2(tgtMp), MP_SLOT); full = 1; }
+        catch (eSM) { try { a.Attr.ChangeMPBy(f2(tgtMp - fp(a.Attr.GetMP(MP_SLOT))), MP_SLOT); full = 1; } catch (eCM) { full = 0; } }
       }
-      log("mp create-full slot=" + idx + " id=" + def.id + " max=" + Math.round(mxMp) + " set=" + full);
+      log("mp create-full slot=" + idx + " id=" + def.id + " max=" + Math.round(mxMp) + " tgt=" + Math.round(tgtMp) + " set=" + full);
     } catch (eCf) { log("mp create-full EXC slot=" + idx + " | " + (eCf && eCf.message ? eCf.message : eCf)); }
     try {
       if (p0 && p0.Input && !S.baseSprEntries) {
@@ -7963,6 +8333,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             try { m.actor.Attr.ChangeMPBy(f2(999), s); } catch (eC) { }
           }
           try {
+            var mpCapChk = fp(m.actor.Attr.GetMP(MP_SLOT));
+            if (isFinite(mpCapChk) && mpCapChk > TRYOUT_MP_CAP) {
+              try { m.actor.Attr.SetMP(f2(TRYOUT_MP_CAP), MP_SLOT); }
+              catch (eTc) { try { m.actor.Attr.ChangeMPBy(f2(TRYOUT_MP_CAP - mpCapChk), MP_SLOT); } catch (eTc2) { } }
+            }
+          } catch (eCapR) { }
+          try {
             var mpNow = fp(m.actor.Attr.GetMP(MP_SLOT));
             var mpCap = fp(m.actor.Attr.GetMPMax(MP_SLOT));
             S.mpSnap = S.mpSnap || {};
@@ -8207,10 +8584,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           try {
             ensureMaxMpAdd2({ actor: m.actor, idx: i, id: def.id }, "reuse");
             var mxR = fp(m.actor.Attr.GetMPMax(MP_SLOT)), curR = fp(m.actor.Attr.GetMP(MP_SLOT));
+            var tgtR = isTryoutSquad() ? Math.min(mxR, TRYOUT_MP_CAP) : mxR;
             var setR = 0;
-            if (Math.abs(curR - mxR) > 1) {
-              try { m.actor.Attr.SetMP(f2(mxR), MP_SLOT); setR = 1; }
-              catch (eRS) { try { m.actor.Attr.ChangeMPBy(f2(mxR - curR), MP_SLOT); setR = 1; } catch (eRC) { setR = -1; } }
+            if (Math.abs(curR - tgtR) > 1) {
+              try { m.actor.Attr.SetMP(f2(tgtR), MP_SLOT); setR = 1; }
+              catch (eRS) { try { m.actor.Attr.ChangeMPBy(f2(tgtR - curR), MP_SLOT); setR = 1; } catch (eRC) { setR = -1; } }
             }
             var setWhyR = (setR === 1) ? "ok" : (mxR <= 0 ? "no-cap" : (mxR <= 100 ? "cap100" : "clamp"));
       log("mp reuse-full slot=" + i + " id=" + def.id + " max=" + Math.round(mxR) + " set=" + setR + " why=" + setWhyR + " cur=" + Math.round(curR));
@@ -8362,6 +8740,10 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   try { spPotCheck(_m0, "roster"); } catch (ePC0) { }
       var _potN0 = -1;
       try { var _fa0 = memberFa(_m0); _potN0 = _fa0 && _fa0.potentials ? num(_fa0.potentials.length != null ? _fa0.potentials.length : _fa0.potentials.Count) : -1; } catch (eP0) { _potN0 = -1; }
+      for (var ttI = 0; ttI < S.members.length; ttI++) {
+        var ttM = S.members[ttI];
+        if (ttM && ttM.actor) { try { ensureTagTriggers(ttM, "roster"); } catch (eTtR) { } }
+      }
       log("roster activate slot=" + _m0.idx + " id=" + _m0.id + " pots=" + _potN0 + " azure=1 mp=1 sp=1");
     } else log("roster activate skip reason=no-current-member");
       /* 0.3.25: slot 0 is the engine PlayerSelf -- it never goes through activate, so
@@ -8543,6 +8925,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { captureOffFieldCds(m, why); } catch (eCdC) { }
     try { cleanupTetheredBulletsOnDeactivate(a, m, why); } catch (eTb) { }
     try { syncRachelCompanions(a, m, false, why); } catch (eRcH) { }
+    try { syncTaokakaClones(a, m, false, why); } catch (eTkH) { }
+    try { syncCellsCompanions(a, m, false, why); } catch (eClH) { }
     try { stopShieldVfxOnActor(a, m); } catch (eSvOff) { }
     try { a.SetRenderActive(false); } catch (e) { }
     try { l = b(a.LogicActiveState); r = b(a.RenderActiveState); hb = b(a.BehitBoxMgr.m_behitBoxEnabled); } catch (e) { }
@@ -8927,17 +9311,79 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       return B4.opt(name) === true;
     } catch (e) { return false; }
   }
+  function isMasterModeOn() {
+    try {
+      if (S.runMasterMode === 0 || S.runMasterMode === 1) return S.runMasterMode === 1;
+      var opts = loadOptsCache();
+      return !!(opts && opts.masterMode === "on");
+    } catch (eMm) { return false; }
+  }
+  function masterNonDmgCount(actorId) {
+    var aid = num(actorId) | 0;
+    if (!(aid > 0)) return 0;
+    S.masterPotCount = S.masterPotCount || {};
+    if (S.masterPotCount[aid] > 0) return S.masterPotCount[aid];
+    var cnt = 0;
+    try {
+      var X = xlsx();
+      if (X && X.BaseActorPotentialConf && X.BaseActorPotentialConf.All) {
+        var all = X.BaseActorPotentialConf.All;
+        for (var i = 0; i < all.length; i++) {
+          var row = all[i];
+          if (!row || num(row.actorId) !== aid) continue;
+          if (row.isDamageSkill === true || row.IsDamageSkill === true) continue;
+          cnt++;
+        }
+      }
+    } catch (eMc) { cnt = 0; }
+    if (!(cnt > 0)) {
+      try {
+        var XU = xu();
+        var pool = (XU && XU.ActorPotentialPool && typeof XU.ActorPotentialPool.get === "function") ? XU.ActorPotentialPool.get(aid) : null;
+        if (pool) cnt = num(pool.length != null ? pool.length : pool.Count) || 0;
+      } catch (eMp) { }
+    }
+    if (cnt > 0) S.masterPotCount[aid] = cnt;
+    return cnt;
+  }
+  function masterRoomIndex() {
+    try {
+      var rk = cpRoomKeyOf(currentRunDungeon());
+      if (rk && rk.indexOf("|") > 0) {
+        var parts = rk.split("|");
+        var ph = num(parts[0]) || 0;
+        var st = num(parts[1]) || 0;
+        if (ph >= 1 && st >= 1) return (ph - 1) * 10 + st;
+        if (ph >= 1) return Math.max(1, (ph - 1) * 10 + 1);
+      }
+    } catch (eMr) { }
+    return 1;
+  }
+  G.__lsMasterRoomIndex = masterRoomIndex;
+  G.__lsMasterNonDmgCount = masterNonDmgCount;
+  G.__lsMasterDmgScale = function (actorId) {
+    if (!G.__lsMasterModeOn) return 1.0;
+    var nFull = masterNonDmgCount(actorId);
+    if (!(nFull > 0)) return 1.0;
+    var r = masterRoomIndex();
+    if (r >= nFull) return 1.0;
+    var baseK = (1 + 0.2 * r) / (1 + 0.2 * nFull);
+    var k = baseK * baseK;
+    return (isFinite(k) && k > 0 && k < 1) ? k : 1.0;
+  };
   function gateVals() {
     var t0 = nowMs();
     var _try = (isTryoutSquad() || isChallengeSquad() || isBossRushSquad()) ? 1 : 0;
     var _rg = rogueNow();
     var _hasSquad = !!(S.members.length > 0 || G.__lsSquadIntent === 1 || (S.intentRunDungeon && S.intentRunDungeon === currentRunDungeon()) || _try);
     var _sq = _hasSquad ? 1 : 0;
-    if (_gateAt && (t0 - _gateAt) < 1000 && _gateV && _gateV.rogue === _rg && _gateV.sq === _sq && _gateV.tryout === _try) return _gateV;
-    _gateV = { big: _try ? false : bb4Opt("bigattr"), azure: _try ? false : bb4Opt("azure"), rogue: _rg, sq: _sq, tryout: _try, owns: (_rg && _hasSquad) ? 1 : 0 };
+    var _master = (!_try && isMasterModeOn()) ? 1 : 0;
+    if (_gateAt && (t0 - _gateAt) < 1000 && _gateV && _gateV.rogue === _rg && _gateV.sq === _sq && _gateV.tryout === _try && _gateV.master === _master) return _gateV;
+    _gateV = { big: _try ? false : (!!_master || bb4Opt("bigattr")), azure: _try ? false : (!!_master || bb4Opt("azure")), master: _master, rogue: _rg, sq: _sq, tryout: _try, owns: (_rg && _hasSquad) ? 1 : 0 };
     /* 0.7.0: local-runopts keys off this flag; only own Blue/Azure when a rogue squad run is active,
      * so non-rogue battles and single-player runs keep Blue/Azure in local-runopts. */
     G.__lsSquadOwns = _gateV.owns === 1;
+    G.__lsMasterModeOn = (_gateV.owns === 1 && _master === 1);
     _gateAt = t0;
     return _gateV;
   }
@@ -9086,6 +9532,19 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             S.runSquadSize = ar.ids.length;
             var useJm = (cpChosen && cpChosen.jointMult != null) ? cpChosen.jointMult : ar.jointMult;
             S.runJointMult = (useJm != null) ? normalizeJointMult(useJm) : jointMult();
+            var useMaster = (cpChosen && cpChosen.masterMode != null) ? cpChosen.masterMode : ar.masterMode;
+            S.runMasterMode = (useMaster === 0 || useMaster === 1) ? useMaster : null;
+            var useMbd = (cpChosen && cpChosen.masterBlueDone && typeof cpChosen.masterBlueDone === "object")
+              ? cpChosen.masterBlueDone
+              : ((ar.masterBlueDone && typeof ar.masterBlueDone === "object") ? ar.masterBlueDone : null);
+            S.masterBlueDone = {};
+            if (useMbd) {
+              var mbdKs = Object.keys(useMbd);
+              for (var mbdi = 0; mbdi < mbdKs.length; mbdi++) {
+                if (useMbd[mbdKs[mbdi]]) S.masterBlueDone[mbdKs[mbdi]] = 1;
+              }
+            }
+            _gateAt = 0;
             S.slRestoredIds = 1;
             S.slSkipNextPersist = 1;
             S.sharedRes = null;
@@ -9106,6 +9565,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
             S.savedMdSig = null;
             S.savedFacSig = null;
             S.savedSrSig = null;
+            S.savedMasterSig = null;
             S.offLogged = 0;
             G.__lsSquadIntent = 1;
             G.__lsSquadOwns = true;
@@ -9210,17 +9670,30 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     if (!(K0B[K0KEY] > 0) && (K0B[K] > 0)) K0B[K0KEY] = K0B[K];
     if (!(K0B[K0KEY] > 0) && kNow > 0 && addPt <= 0.5 && curActor < base * 5) K0B[K0KEY] = kNow;
     var k0 = K0B[K0KEY] || 0;
-    var want = (k0 > 0 && kNow > 0) ? Math.round(base * 10 * (kNow / k0)) : Math.round(base * 10);
+    var masterNow = !!(gateVals().master === 1);
+    S.masterBlueDone = S.masterBlueDone || {};
+    var masterInitNow = masterNow && !S.masterBlueDone[K];
+    var want = masterNow ? Math.round(base * 10) : ((k0 > 0 && kNow > 0) ? Math.round(base * 10 * (kNow / k0)) : Math.round(base * 10));
+    if (masterInitNow && curActor + 1 >= want) {
+      var curMpAdd0 = 0;
+      try { curMpAdd0 = num(FA.GetFesActorAttrByType(fa, E.MaxMpAdd2)); } catch (eMp0) { curMpAdd0 = 0; }
+      if (curMpAdd0 >= 900) {
+        S.masterBlueDone[K] = 1;
+        masterInitNow = false;
+        log("master blue inferred-done slot=" + m.idx + " id=" + m.id + " key=" + K + " cur=" + Math.round(curActor) + " want=" + want + " mpAdd2=" + Math.round(curMpAdd0));
+      }
+    }
     m.blueTarget = want;
     var prevMax = curActor, applied = 0, before = addPt;
     var KB = (G.__lsBlueK = G.__lsBlueK || {});
-    if (curActor + 1 >= want) {
+    if (!masterInitNow && curActor + 1 >= want) {
       m.blueApplied = 1;
       log("blue hold slot=" + m.idx + " id=" + m.id + " target=" + Math.round(want) + " cur=" + Math.round(curActor) + " (in-run bonus keeps it)");
       return 0;
     }
     if (Math.abs(curActor - want) <= Math.max(1, want * 0.002)) {
       S.blueById[K] = 1;
+      if (masterInitNow) S.masterBlueDone[K] = 1;
       log("blue slot=" + m.idx + " id=" + m.id + " key=" + K + " want=" + Math.round(want) + " cur=" + Math.round(curActor) +
           " new=" + Math.round(curActor) + " ratio=" + (base > 0 ? (curActor / base).toFixed(2) : "?") + " k=" + (kNow > 0 ? kNow.toFixed(3) : (Number(KB[K]) > 0 ? Number(KB[K]).toFixed(3) : "?")) + " applied=0");
       S.blueDone[_bk] = 1;
@@ -9236,7 +9709,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { FA.SetFesActorAttrByType(fa, E.HpAddPt, newAdd); applied = 1; m.blueApplied = 1; } catch (eS0) { log("blue set err=" + eS0); }
     try {
       var curMpAdd = num(FA.GetFesActorAttrByType(fa, E.MaxMpAdd2));
-      if (!(curMpAdd >= 900)) FA.SetFesActorAttrByType(fa, E.MaxMpAdd2, 900);
+      if (masterInitNow) {
+        if (Math.abs(curMpAdd - 900) > 0.5) FA.SetFesActorAttrByType(fa, E.MaxMpAdd2, 900);
+        var tMp3 = attrTypeOf("MaxMpAdd3");
+        if (tMp3 !== undefined && Math.abs(num(FA.GetFesActorAttrByType(fa, tMp3))) > 0.5) {
+          FA.SetFesActorAttrByType(fa, tMp3, 0);
+        }
+      } else if (!(curMpAdd >= 900)) {
+        FA.SetFesActorAttrByType(fa, E.MaxMpAdd2, 900);
+      }
     } catch (e) { }
     try { refreshGuarded(m, a, fa, "blue"); } catch (e) { log("blue refresh err=" + e); }
     refreshBump("blue-main");
@@ -9277,7 +9758,17 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     var hp = 0, mx = 0;
     try { hp = fp(a.Attr.HP); mx = fp(a.Attr.MaxHp); } catch (e) { }
+    if (masterInitNow && applied > 0 && !m.dead && newMax > prevMax + 1 && hp >= prevMax - 2) {
+      try {
+        setActorHpExact(a, newMax);
+        hp = newMax;
+        m.hp = newMax;
+        m.maxHp = newMax;
+        log("master hp-fill slot=" + m.idx + " id=" + m.id + " hp=" + Math.round(newMax));
+      } catch (eMf) { }
+    }
       S.blueById[K] = 1; DONE[K] = Math.round(want);
+      if (masterInitNow) S.masterBlueDone[K] = 1;
       try {
         if (applied > 0) {
           S.blueCnt = S.blueCnt || {};
@@ -9311,8 +9802,14 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         if (den0 > 0.5 && cap0 > 0.5) kNow0 = cap0 / den0;
       } catch (eK0) { }
       var kInit0 = (S.blueK0 && (S.blueK0[blueKeyOf(m)] || S.blueK0[memberKeyOf(m)])) || 0;
-      var want0 = (kInit0 > 0 && kNow0 > 0) ? Math.round(base0 * 10 * (kNow0 / kInit0)) : Math.round(base0 * 10);
-      if (cap0 >= want0 * 0.9) { log("blue ok slot=" + m.idx + " id=" + m.id + " max=" + Math.round(cap0) + " hp=" + Math.round(hp0) + " want=" + want0 + " why=" + why); return 0; }
+      var masterE = !!(gateVals().master === 1);
+      var masterNeedsInit = masterE && !(S.masterBlueDone && S.masterBlueDone[memberKeyOf(m)]);
+      var want0 = masterE ? Math.round(base0 * 10) : ((kInit0 > 0 && kNow0 > 0) ? Math.round(base0 * 10 * (kNow0 / kInit0)) : Math.round(base0 * 10));
+      if (masterNeedsInit ? (Math.abs(cap0 - want0) <= Math.max(5, want0 * 0.02)) : (cap0 >= want0 * 0.9)) {
+        if (masterNeedsInit) { S.masterBlueDone = S.masterBlueDone || {}; S.masterBlueDone[memberKeyOf(m)] = 1; }
+        log("blue ok slot=" + m.idx + " id=" + m.id + " max=" + Math.round(cap0) + " hp=" + Math.round(hp0) + " want=" + want0 + " why=" + why);
+        return 0;
+      }
       var r = applyBlue(m);
       var now0 = 0; try { now0 = fp(m.actor.Attr.MaxHp); } catch (eM1) { }
       log("blue reapply slot=" + m.idx + " id=" + m.id + " base=" + base0 + " cur=" + Math.round(cap0) +
@@ -10720,7 +11217,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var dtS = 0, want = -1, fallback = 0;
       if (sn && isFinite(sn.mp) && sn.mp >= 0 && isFinite(sn.at) && sn.at > 0) {
         dtS = Math.max(0, (nowMs() - sn.at) / 1000);
-        want = sn.mp + dtS * MP_FALLBACK_RATE;
+        want = sn.mp + dtS * effectiveMpRate(m);
         if (cap > 0 && want > cap) want = cap;
       } else if (isFinite(rec.mp) && rec.mp >= 0) {
         want = cap > 0 ? Math.min(rec.mp, cap) : rec.mp;
@@ -10896,6 +11393,19 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
    * regen - that was the user's "MP 很混乱/很卡".  MP is now touched only at transitions:
    * activate, roster start, room entry.  Kept defined so __t / cover keep a stable name. */
   function mpTick() {
+    if (isTryoutSquad() && S.members) {
+      for (var ti = 0; ti < S.members.length; ti++) {
+        var tm = S.members[ti];
+        if (!tm || tm.dead || !tm.actor || !tm.actor.Attr) continue;
+        try {
+          var tMp = fp(tm.actor.Attr.GetMP(MP_SLOT));
+          if (isFinite(tMp) && tMp > TRYOUT_MP_CAP) {
+            try { tm.actor.Attr.SetMP(f2(TRYOUT_MP_CAP), MP_SLOT); }
+            catch (eTs1) { try { tm.actor.Attr.ChangeMPBy(f2(TRYOUT_MP_CAP - tMp), MP_SLOT); } catch (eTs2) { } }
+          }
+        } catch (eTm) { }
+      }
+    }
     return 0;
   }
   /* 0.3.35: same cadence for the SP pool, so we can see whether an instanced rebuild zeroes it. */
@@ -11696,7 +12206,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (!PT || typeof PT.NewTriggerNode !== "function") return 0;
       var src = (CS.GamePlay.PlayerTriggerNodeSource && CS.GamePlay.PlayerTriggerNodeSource.Persistant !== undefined)
         ? CS.GamePlay.PlayerTriggerNodeSource.Persistant : 1;
-      var ids = [980001, 980002], added = 0;
+      var ids = [980001, 980002, 980004], added = 0;
       for (var i = 0; i < ids.length; i++) {
         var id = ids[i], ex = null;
         try { ex = tm.FindTrigger ? tm.FindTrigger(id, true) : null; } catch (eF) { ex = null; }
@@ -11713,6 +12223,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         }
       }
       if (added > 0) log("tag triggers attached slot=" + m.idx + " id=" + m.id + " added=" + added + " why=" + (why || "-"));
+      if (G.__lsMasterModeOn) {
+        var rM = masterRoomIndex(), nM = masterNonDmgCount(m.id), kM = G.__lsMasterDmgScale(m.id);
+        var mk = m.idx + "@" + rM;
+        S.masterLogSeen = S.masterLogSeen || {};
+        if (S.masterLogSeen[mk] !== kM.toFixed(4)) {
+          S.masterLogSeen[mk] = kM.toFixed(4);
+          log("master dmg scale slot=" + m.idx + " id=" + m.id + " r=" + rM + " N=" + nM + " K=" + kM.toFixed(4) + " (" + (-((1 - kM) * 100)).toFixed(1) + "%)");
+        }
+      }
       return added;
     } catch (e) { log("tag triggers EXC " + e); return 0; }
   }
@@ -11905,6 +12424,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (eSkip) { }
     S.actSkip = null;
     var tag = comboApi();
+    var wasOnField = !!(tag && typeof tag.isLingering === "function" && tag.isLingering(m));
+    var wasAssistOnField = !!(tag && typeof tag.isAssist === "function" && tag.isAssist(m));
+    var liveHpTakeover = NaN, liveMpTakeover = NaN, liveShieldTakeover = NaN, liveDirTakeover = 0;
+    if (wasOnField && m.actor) {
+      try { liveHpTakeover = fp(m.actor.Attr.HP); } catch (eLtH) { }
+      try { liveMpTakeover = fp(m.actor.Attr.GetMP(MP_SLOT)); } catch (eLtM) { }
+      try { liveShieldTakeover = fp(m.actor.Attr.Shield); } catch (eLtS) { }
+      try { liveDirTakeover = num(m.actor.Dir); } catch (eLtD) { }
+    }
     try { if (tag && typeof tag.reclaim === "function") tag.reclaim(m, "pre-activate"); } catch (eTr) { }
     var battle = S.battle, a = m.actor;
     txLog("act tx begin slot=" + m.idx + " id=" + m.id + " why=" + why);
@@ -11935,7 +12463,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
         tagCtx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, state: "dead", action: actStr, pos: { x: pp.x, y: pp.y }, fromActor: prev, isDeathTakeover: true };
       }
     }
-    var pmLingering = !!(isTagSwap && tagCtx && tagCtx.state === "attack");
+    var pmLingering = !!(isTagSwap && tagCtx && (tagCtx.state === "attack" || tagCtx.state === "dash" || (tag && typeof tag.shouldLinger === "function" && tag.shouldLinger(prev))));
     var pmDeadLinger = !!(isDeathSwap && tagCtx && tag && typeof tag.beginDeadLinger === "function");
     if (pm && pm !== m) {
       try { sampleRoomBehit(); } catch (eBhS) { }
@@ -11960,6 +12488,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       else if (pmDeadLinger && tag.beginDeadLinger(pm, battle, tagCtx)) {
         clearActive(pm);
       } else if (pmLingering && tag.beginLinger(pm, battle, tagCtx)) {
+        try { mpSnapSeed(pm, "leave:linger"); } catch (eMl) { }
         clearActive(pm);
       } else {
         if (tagCtx && tag && typeof tag.playVanishVfx === "function") {
@@ -12033,10 +12562,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var posHand = 0;
     if (why === "room") {
       log("pos handoff skip why=room slot=" + m.idx + " id=" + m.id);
+    } else if (wasOnField) {
+      log("pos handoff skip why=takeover-onfield slot=" + m.idx + " id=" + m.id);
     } else {
       try { if (pp) { a.SetPostionVector3(new CS.UnityEngine.Vector3(pp.x, pp.y, 0)); posHand = 1; } } catch (eP) { log("pos handoff EXC " + eP); }
     }
-    try { a.Dir = pd; } catch (eD2) { }
+    if (!wasOnField) { try { a.Dir = pd; } catch (eD2) { } }
+    else if (liveDirTakeover) { try { a.Dir = liveDirTakeover; } catch (eD2t) { } }
     try { retargetCamera(a, "switch"); } catch (eC) { }
     txLog("act tx step=pos end hand=" + posHand);
     if (posHand) log("pos handoff slot=" + m.idx + " id=" + m.id + " from=" + (pm ? pm.id : (prev ? idOf(prev) : "null")) + " pos=" + pp.x.toFixed(2) + "," + pp.y.toFixed(2) + " dir=" + pd);
@@ -12053,7 +12585,15 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     txLog("act tx step=render begin");
     try { a.SetRenderActive(true); } catch (e) { }
     try { refreshShieldVfxOnActor(a); } catch (eShV) { }
+    try {
+      var tagCl = G.__lsTag;
+      if (idOf(a) === 103801 && tagCl && typeof tagCl.restoreCellsHeadSafe === "function") {
+        tagCl.restoreCellsHeadSafe(a, "activate:" + why);
+      }
+    } catch (eClH0) { }
     try { syncRachelCompanions(a, m, true, why); } catch (eRcS) { }
+    try { syncTaokakaClones(a, m, true, why); } catch (eTkS) { }
+    try { syncCellsCompanions(a, m, true, why); } catch (eClS) { }
     try { if (typeof a.SetLogicAlpha === "function") a.SetLogicAlpha(1); } catch (eLaIn) { }
     txLog("act tx step=render end");
     try { log("hp trace slot=" + m.idx + " id=" + m.id + " at=enter a=" + Math.round(fp(a.Attr.HP))); } catch (eH1) { }
@@ -12198,6 +12738,24 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var nwHp0 = NaN, nwMp0 = NaN, nwSp0 = NaN;
     try { nwHp0 = fp(a.Attr.HP); nwMp0 = fp(a.Attr.GetMP(MP_SLOT)); nwSp0 = fp(a.Attr.GetMP(3)); } catch (eNW0) { }
     /* 0.4.30: refresh first (this is what raises HP/MP to max), then seat the real values. */
+    if (wasOnField) {
+      try {
+        if (isFinite(liveHpTakeover) && liveHpTakeover > 0) {
+          m.record = m.record || {};
+          m.record.hp = liveHpTakeover;
+          var stLk = stOf(m);
+          if (stLk) stLk.hp = liveHpTakeover;
+        }
+        if (isFinite(liveMpTakeover) && liveMpTakeover >= 0) {
+          var capLk = -1; try { capLk = fp(a.Attr.GetMPMax(MP_SLOT)); } catch (eCLk) { }
+          S.mpSnap = S.mpSnap || {};
+          S.mpSnap[mpKeyOf(m)] = { mp: liveMpTakeover, max: (capLk > 0 ? capLk : 100), at: nowMs() };
+        }
+        if (isFinite(liveShieldTakeover) && liveShieldTakeover >= 0) {
+          m.shield = liveShieldTakeover;
+        }
+      } catch (eLk) { }
+    }
     try { ensureMaxMpAdd2(m, "act"); } catch (eRF0) { log("act refresh EXC id=" + m.id + " | " + eRF0); }
     try { spApply(m); } catch (eSaPost) { }
     try { nwSp0 = fp(a.Attr.GetMP(3)); } catch (eNW0b) { }
@@ -12238,8 +12796,10 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     } catch (eNW1) { }
     hpStep(m, "showPlayer", why);
     try { mpAllProbe("after", why); } catch (eMa) { }
-    if (tagCtx && tag && typeof tag.placeAndDash === "function") {
+    if (!wasOnField && tagCtx && tag && typeof tag.placeAndDash === "function") {
       try { tag.placeAndDash(m, battle, tagCtx); } catch (eTd) { log("tag enter EXC " + eTd); }
+    } else if (wasOnField) {
+      log("tag takeover on-field slot=" + m.idx + " id=" + m.id + " why=" + why + " (kept pos/action, cleared invuln)");
     }
     clearActorInputBlocksAndEdges(a, false);
     if (why !== "room") {
@@ -12303,7 +12863,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       if (cap5 > 0) st5.mpCap = cap5;
       var sn5 = null; try { sn5 = S.mpSnap[mpKeyOf(m)]; } catch (eK5) { }
       var dt5 = (sn5 && isFinite(sn5.at) && sn5.at > 0) ? Math.max(0, (nowMs() - sn5.at) / 1000) : 0;
-      if (sn5 && isFinite(sn5.mp)) st5.mp = sn5.mp + dt5 * MP_FALLBACK_RATE;
+      if (sn5 && isFinite(sn5.mp)) st5.mp = sn5.mp + dt5 * effectiveMpRate(m);
       if (st5.mpCap > 0 && st5.mp > st5.mpCap) st5.mp = st5.mpCap;
       st5.seeded = 1; st5.seq = S.refreshSeq | 0; st5.at = nowMs();
       try { stApply(m, "activate-end"); } catch (eSTA) { log("st apply blocked | " + eSTA); }
@@ -12351,6 +12911,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { potFixAll(memberFa(m), why); } catch (eFix) { log("pot fixall EXC " + eFix); }
     S.inActTx = 0;
     S.inActivate = 0;
+    if (isTagSwap) startTagCd(why);
+    if (wasAssistOnField) startAssistCd(m, "takeover");
     try { clearImmortalLock(a, m, "activate-settled:" + why); } catch (eIlS) { }
     consistency("activate-" + why);
     return true;
@@ -12400,6 +12962,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       return false;
     }
     if (/^(key\d+|api|tag)$/.test(whyStr)) {
+      var tagCdRem = tagCdRemSec();
+      if (tagCdRem > 0) {
+        log("switch blocked cur=" + (curSw ? curSw.id : "none") + " target=" + m.id + " reason=tag-cd rem=" + tagCdRem.toFixed(2) + "s why=" + why);
+        return false;
+      }
       var tagSw = comboApi();
       if (curSw && curSw !== m && curSw.actor && !curSw.dead && tagSw && typeof tagSw.classify === "function") {
         var curSt = tagSw.classify(curSw.actor);
@@ -12412,6 +12979,70 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     var pj = 0; try { pj = (fesId(getProjection()) === m.id) ? 1 : 0; } catch (e) { }
     log("switchTo id=" + m.id + " proj=" + (pj ? "true" : "false") + " slot=" + m.idx + " reason=" + why);
     return activate(m, why);
+  }
+
+  function summonAssist(m, why) {
+    var whyStr = String(why || "assist");
+    var battle = S.battle;
+    var cur = curMember(), curAct = cur ? cur.actor : null;
+    if (!battle || S.victoryLineup || S.roomTx) return false;
+    var st0 = -1; try { st0 = num(battle.BattleState); } catch (eSt) { }
+    if (!isBattleReadyState(st0)) return false;
+    if (!S.members || !S.members.length) return false;
+    if (!m || !m.actor || m.dead || m === cur) return false;
+    var cutWhy = cutsceneSwitchBlockReason(battle, curAct);
+    if (cutWhy) {
+      log("assist blocked cur=" + (cur ? cur.id : "none") + " target=" + m.id + " reason=cutscene-" + cutWhy + " why=" + whyStr);
+      return false;
+    }
+    var tag = comboApi();
+    if (!tag || typeof tag.beginAssist !== "function") return false;
+    if (typeof tag.isLingering === "function" && tag.isLingering(m)) {
+      log("assist skip slot=" + m.idx + " id=" + m.id + " reason=already-on-field");
+      return false;
+    }
+    var aCdRem = assistCdRemSec(m);
+    if (aCdRem > 0) {
+      log("assist blocked slot=" + m.idx + " id=" + m.id + " reason=assist-cd rem=" + aCdRem.toFixed(2) + "s why=" + whyStr);
+      return false;
+    }
+    var a = m.actor;
+    var pp = null, pd = 1, offG = false;
+    try { if (curAct && curAct.Position) pp = { x: num(curAct.Position.x), y: num(curAct.Position.y) }; } catch (eP) { }
+    try { if (curAct) pd = num(curAct.Dir) || 1; } catch (eD) { }
+    try { if (curAct && typeof tag.isOffGround === "function") offG = !!tag.isOffGround(curAct); } catch (eOg) { }
+    if (!pp) { try { if (a.Position) pp = { x: num(a.Position.x), y: num(a.Position.y) }; } catch (eP2) { } }
+    if (!pp) return false;
+    try { if (a.BuffMgr && typeof a.BuffMgr.Remove === "function") a.BuffMgr.Remove("2207"); } catch (eRm2207) { }
+    try { ensureTagTriggers(m, "assist"); } catch (eTt) { }
+    try { ensureMaxMpAdd2(m, "assist"); } catch (eMpM) { }
+    /* Seat regenerated MP without touching the foreground player's HUD */
+    try {
+      var capA = -1; try { capA = fp(a.Attr.GetMPMax(MP_SLOT)); } catch (eCA) { capA = -1; }
+      var snA = null; try { snA = S.mpSnap && S.mpSnap[mpKeyOf(m)]; } catch (eSnA) { snA = null; }
+      var wantA = -1;
+      if (snA && isFinite(snA.mp) && snA.mp >= 0 && isFinite(snA.at) && snA.at > 0) {
+        var dtA = Math.max(0, (nowMs() - snA.at) / 1000);
+        wantA = snA.mp + dtA * effectiveMpRate(m);
+        if (capA > 0 && wantA > capA) wantA = capA;
+      } else if (m.record && isFinite(m.record.mp) && m.record.mp >= 0) {
+        wantA = capA > 0 ? Math.min(m.record.mp, capA) : m.record.mp;
+      }
+      if (wantA >= 0) writeMp(m, wantA, "seat:assist");
+    } catch (eMpA) { }
+    try { syncTryoutBuffsForActor(a); } catch (eTry) { }
+    try { applyOffFieldCds(m, "assist"); } catch (eCd) { }
+    try { applyShieldAndJinOnEnter(m, false, true); } catch (eSh) { }
+    try {
+      if (isFinite(m.shield) && m.shield > 0) a.Attr.SetShield(f2(m.shield));
+    } catch (eShS) { }
+    var ctx = { x: pp.x, y: pp.y, dir: pd || 1, offGround: offG, fromActor: curAct, entryAction: "dash_attack" };
+    var ok = tag.beginAssist(m, battle, ctx);
+    if (ok) {
+      try { refreshShieldVfxOnActor(a); } catch (eShV2) { }
+    }
+    log("assist call slot=" + m.idx + " id=" + m.id + " ok=" + (ok ? 1 : 0) + " why=" + whyStr);
+    return ok;
   }
 
   /* ------------------------------------------------------------ S4 skills */
@@ -12631,8 +13262,11 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           " aliveOthers=" + others + " room=" + (m.deadAtRoom || "-"));
       if (others > 0) {
         if (isSelf) {
-          var n = nextAlive();
-          if (n) { log("die switch " + m.id + " -> " + n.id); switchTo(n, "die"); }
+          var ds = pickDeathSuccessor(m, cDie, true);
+          if (ds && ds.member) {
+            log("die switch " + m.id + " -> " + ds.member.id + (ds.offField ? " (off-field)" : " (all-on-field takeover)"));
+            switchTo(ds.member, "die");
+          }
         } else {
           log("die standby slot=" + m.idx + " id=" + m.id + " reason=non-self keeps the field");
         }
@@ -12672,6 +13306,21 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     }
     return null;
   }
+  function pickDeathSuccessor(m, cApi, requireActor) {
+    if (!m || !S.members || !S.members.length) return null;
+    var startIdx = (typeof m.idx === "number" && m.idx >= 0) ? m.idx : S.members.indexOf(m);
+    if (startIdx < 0) startIdx = 0;
+    var nxOff = null, nxAny = null;
+    for (var ko = 1; ko <= S.members.length; ko++) {
+      var io = (startIdx + ko) % S.members.length, xo = S.members[io];
+      if (!xo || xo === m || xo.dead || (requireActor && !xo.actor)) continue;
+      if (!nxAny) nxAny = xo;
+      var onFieldO = !!(cApi && typeof cApi.isLingering === "function" && cApi.isLingering(xo));
+      if (!onFieldO) { nxOff = xo; break; }
+    }
+    if (nxOff) return { member: nxOff, offField: true };
+    return nxAny ? { member: nxAny, offField: false } : null;
+  }
   function trySwitchOnDie(dead, killer) {
     var m = null;
     try { m = byActor(dead); } catch (e) { }
@@ -12697,9 +13346,10 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     log("die2: slot=" + m.idx + " id=" + m.id + " alive=" + alive + " src=notify");
     if (others <= 0) { log("die2: all-dead last=" + m.id + " native=1"); return false; }
     if (!isSelf) { log("die standby slot=" + m.idx + " id=" + m.id + " reason=non-self keeps the field"); return true; }
-    var nx = nextAliveExcept(m);
-    if (!nx) return false;
-    log("die switch " + m.id + " -> " + nx.id);
+    var ds2 = pickDeathSuccessor(m, cDie2, false);
+    if (!ds2 || !ds2.member) return false;
+    var nx = ds2.member;
+    log("die switch " + m.id + " -> " + nx.id + (ds2.offField ? " (off-field)" : " (all-on-field takeover)"));
     log("die2: switch " + m.id + " -> " + nx.id);
     return switchTo(nx, "die");
   }
@@ -12975,7 +13625,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
   }
   var ONE_HIT_SHIELD_BUFF_IDS = ["86121", "83621", "83791"];
   var FOG_CARRY_BUFF_IDS = ["80131", "80131_new"];
-  var VFX_REFRESH_SHIELD_BUFF_IDS = ["86121", "83621", "83791", "27011", "22231", "72041", "rc_2206", "hz_HP_Aurora", "hz_HP_Aurora2", "pt_shield", "pt_shield_nostop", "icey_shield", "icey_shield_once", "1106_cells", "hb_ActionReplace2", "rg_hpToMp"];
+  var VFX_REFRESH_SHIELD_BUFF_IDS = ["86121", "83621", "83791", "27011", "22231", "72041", "rc_2206", "hz_HP_Aurora", "hz_HP_Aurora2", "pt_shield", "pt_shield_nostop", "pt_weapon_A", "pt_weapon_AEX", "pt_weapon_B", "pt_weapon_BEX", "pt_weapon_C", "pt_weapon_CEX", "icey_shield", "icey_shield_once", "1106_cells", "2206_cells_blocking", "cells_dead_buff", "cells_hover", "cells_skillB", "hb_ActionReplace2", "rg_hpToMp"];
   function isBuffAlive(bf) {
     if (!bf) return false;
     try { if (bf.Destroyed) return false; } catch (e1) { }
@@ -13716,7 +14366,7 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       return 1;
     } catch (e) { return 0; }
   }
-  function applyShieldAndJinOnEnter(m, isRoom) {
+  function applyShieldAndJinOnEnter(m, isRoom, skipVfx) {
     try {
       if (!m || !m.actor || !m.actor.BuffMgr) return 0;
       var a = m.actor, bm = a.BuffMgr, now = nowMs();
@@ -13735,16 +14385,16 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           if (remUse > 0.05 && typeof bm.AddBuff === "function") {
             if (!bm.Find || !bm.Find(bid)) bm.AddBuff(bid, f2(remUse), f2(pend.str), pend.stk || 1, a);
             var bfAdded = bm.Find ? bm.Find(bid) : null;
-            if (bfAdded && typeof bfAdded.ForceRestartEffect === "function") bfAdded.ForceRestartEffect();
+            if (!skipVfx && bfAdded && typeof bfAdded.ForceRestartEffect === "function") bfAdded.ForceRestartEffect();
             stripOneHitShieldFromOthers(bid, a);
           }
           delete os.pending[bid];
-        } else if (bm.Find) {
+        } else if (!skipVfx && bm.Find) {
           var bfEx = bm.Find(bid);
           if (isBuffAlive(bfEx) && typeof bfEx.ForceRestartEffect === "function") bfEx.ForceRestartEffect();
         }
       }
-      refreshShieldVfxOnActor(a);
+      if (!skipVfx) refreshShieldVfxOnActor(a);
       if (!isRoom) {
         var fcIn = fogCarryState();
         for (var fii = 0; fii < FOG_CARRY_BUFF_IDS.length; fii++) {
@@ -15126,6 +15776,8 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     try { a.SetLogicActive(false, false); } catch (e) { }
     try { cleanupTetheredBulletsOnDeactivate(a, m, "park"); } catch (eTb) { }
     try { syncRachelCompanions(a, m, false, "park"); } catch (eRcP) { }
+    try { syncTaokakaClones(a, m, false, "park"); } catch (eTkP) { }
+    try { syncCellsCompanions(a, m, false, "park"); } catch (eClP) { }
     try { a.SetRenderActive(false); } catch (e) { }
     m.dead = false;
     m.alive = true;
@@ -16177,50 +16829,64 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
     return DEFAULT_CUSTOM_KEYS.slice();
   }
 
+  function isPrefixHeld(prefix, I, K) {
+    if (!prefix || prefix === "none" || prefix === "disabled") return false;
+    if (prefix === "Alt") return !!(K.LeftAlt !== undefined && I.GetKey(K.LeftAlt)) || !!(K.RightAlt !== undefined && I.GetKey(K.RightAlt));
+    if (prefix === "Ctrl") return !!(K.LeftControl !== undefined && I.GetKey(K.LeftControl)) || !!(K.RightControl !== undefined && I.GetKey(K.RightControl));
+    if (prefix === "Shift") return !!(K.LeftShift !== undefined && I.GetKey(K.LeftShift)) || !!(K.RightShift !== undefined && I.GetKey(K.RightShift));
+    var kcP = K[prefix];
+    return !!(kcP !== undefined && I.GetKey(kcP));
+  }
+  function readPrefixPair() {
+    var o = loadOptsCache();
+    return resolvePrefixPair(o.tagPrefixKey, o.assistPrefixKey);
+  }
+
   function hotkeys() {
     try {
       var I = CS.UnityEngine.Input, K = CS.UnityEngine.KeyCode;
       var bindings = readSwitchBindings();
-      var altHeld = !!(K.LeftAlt !== undefined && I.GetKey(K.LeftAlt)) || !!(K.RightAlt !== undefined && I.GetKey(K.RightAlt));
-      var ctrlHeld = !!(K.LeftControl !== undefined && I.GetKey(K.LeftControl)) || !!(K.RightControl !== undefined && I.GetKey(K.RightControl));
-      var shiftHeld = !!(K.LeftShift !== undefined && I.GetKey(K.LeftShift)) || !!(K.RightShift !== undefined && I.GetKey(K.RightShift));
+      var prefixes = readPrefixPair();
+      var tagPref = prefixes.tag;
+      var assistPref = prefixes.assist;
+      var assistHeld = isPrefixHeld(assistPref, I, K);
+      var tagHeld = isPrefixHeld(tagPref, I, K);
       var lim = Math.min(bindings.length, S.members.length);
-      var parsed = [];
-      for (var pi = 0; pi < lim; pi++) {
-        parsed.push(parseKeySpec(bindings[pi]));
-      }
       var targetIdx = -1;
       for (var i = 0; i < lim; i++) {
-        var sp = parsed[i];
-        if (!sp || !sp.keyName) continue;
-        if (!!sp.alt !== altHeld || !!sp.ctrl !== ctrlHeld || !!sp.shift !== shiftHeld) continue;
-        var kc = K[sp.keyName];
+        var baseKey = stripKeyModifiers(bindings[i]);
+        if (!baseKey) continue;
+        var kc = K[baseKey];
         if (kc !== undefined && I.GetKeyDown(kc)) {
           targetIdx = i;
           break;
         }
       }
-      if (targetIdx < 0 && (altHeld || ctrlHeld || shiftHeld)) {
-        for (var j = 0; j < lim; j++) {
-          var spb = parsed[j];
-          if (!spb || !spb.keyName || spb.alt || spb.ctrl || spb.shift) continue;
-          var kcb = K[spb.keyName];
-          if (kcb !== undefined && I.GetKeyDown(kcb)) {
-            targetIdx = j;
-            break;
-          }
-        }
-      }
       if (targetIdx >= 0) {
+        var mode = "";
+        if (assistPref !== "none" && assistPref !== "disabled" && assistHeld) {
+          mode = "assist";
+        } else if (tagPref !== "none" && tagPref !== "disabled" && tagHeld) {
+          mode = "tag";
+        } else if (tagPref === "none") {
+          mode = "tag";
+        } else if (assistPref === "none") {
+          mode = "assist";
+        }
         var m = S.members[targetIdx];
-        if (m && m !== curMember()) switchTo(m, "key" + (targetIdx + 1));
+        if (mode && m && m !== curMember()) {
+          if (mode === "assist") summonAssist(m, "assist" + (targetIdx + 1));
+          else switchTo(m, "key" + (targetIdx + 1));
+        }
       }
       if (I.GetKeyDown(K.F9)) {
         var cm = curMember();
-        log("dump cur=" + (cm ? cm.id : "none") + " members=" + S.members.map(function (x) { return x ? (x.id + (x.dead ? "!" : "")) : "-"; }).join(",") + " frame=" + S.frames + " hud=" + S.hudFrames + " died=" + S.dieHook + " room=" + S.roomHook + " keys=" + bindings.join(",") + " mult=" + effectiveJointMult());
+        log("dump cur=" + (cm ? cm.id : "none") + " members=" + S.members.map(function (x) { return x ? (x.id + (x.dead ? "!" : "")) : "-"; }).join(",") + " frame=" + S.frames + " hud=" + S.hudFrames + " died=" + S.dieHook + " room=" + S.roomHook + " keys=" + bindings.join(",") + " prefix=" + tagPref + "/" + assistPref + " mult=" + effectiveJointMult());
         consistency("dump");
       }
-    } catch (e) { }
+    } catch (e) {
+      if (!S.hotkeysExcLogged) { S.hotkeysExcLogged = 1; log("hotkeys EXC " + e); }
+    }
   }
 
   /* ---- debug-only: exists only when local_only\squad_debug.txt is present (S3/S5 testing) ---- */
@@ -17217,19 +17883,25 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
       var curIdx = (S.active === undefined || S.active === null) ? -1 : S.active;
       if (curIdx < 0) { var cm0 = curMember(); if (cm0) curIdx = cm0.idx; }
       var out = [], tNow = nowMs();
+      var tagSnap = comboApi();
+      var tCdMax = readTagCdSec();
+      var tCdRem = tagCdRemSec();
+      var aCdMax = readAssistCdSec();
       for (var i = 0; i < S.members.length; i++) {
         var m = S.members[i];
         if (!m) continue;
         var mpVal = 0, maxMpVal = 0;
+        var isOnField = (m.idx !== curIdx) && !!(tagSnap && typeof tagSnap.isLingering === "function" && tagSnap.isLingering(m));
+        var isAssistOn = isOnField && !!(tagSnap && typeof tagSnap.isAssist === "function" && tagSnap.isAssist(m));
         try {
           var vM = m.actor ? mpOf(m.actor) : { mp: 0, max: 0, rate: 0 };
           maxMpVal = (vM.max > 0) ? vM.max : ((m.st && m.st.mpCap > 0) ? m.st.mpCap : 0);
           if (m.dead) {
             mpVal = 0;
-          } else if (m.idx === curIdx && m.actor) {
+          } else if ((m.idx === curIdx || isOnField) && m.actor) {
             mpVal = vM.mp;
           } else {
-            var rateM = (vM.rate > 0) ? vM.rate : MP_FALLBACK_RATE;
+            var rateM = effectiveMpRate(m);
             var snM = (S.mpSnap && S.mpSnap[mpKeyOf(m)]) || null;
             var recM = (S.mpRec && S.mpRec[m.idx]) || null;
             var estM = (m.st && isFinite(m.st.mp)) ? m.st.mp : vM.mp;
@@ -17269,7 +17941,13 @@ function f2(v) { try { var g = fpFn("FloatToFp"); if (g) return g(v); } catch (e
           mp: Math.round(mpVal),
           maxMp: Math.round(maxMpVal),
           alive: !m.dead,
-          active: (m.idx === curIdx)
+          active: (m.idx === curIdx),
+          onField: isOnField,
+          assistOnField: isAssistOn,
+          tagCdRem: (m.idx === curIdx || m.dead) ? 0 : tCdRem,
+          tagCdMax: tCdMax,
+          assistCdRem: m.dead ? 0 : assistCdRemSec(m),
+          assistCdMax: aCdMax
         });
       }
       return out;
@@ -17281,6 +17959,7 @@ G.__lsSquad = {
     state: S,
     get: function () { return S; },
     switchTo: function (i) { return switchTo(S.members[i], "api"); },
+    summonAssist: function (i) { return summonAssist(S.members[i], "api"); },
     dump: function () { return S; },
     setTickMode: function (m) { S.TICK_MODE = m; log("tick mode -> " + m); },
     record: function (i) { var m = S.members[i]; if (!m) return null; try { m.hp = fp(m.actor.Attr.HP); } catch (e) { } return { hp: m.hp, alive: !m.dead, deadAtRoom: m.deadAtRoom }; },
@@ -17304,7 +17983,7 @@ G.__lsSquad = {
     behit: enableBehit,
     appendDamagePotentialGroups: appendDamagePotentialGroups,
     /* 0.3.0: read-only test surface for tools/sim.test.js (no behaviour, no state) */
-    __t: { squadCfg: squadCfg, cfgDefs: cfgDefs, cfgHeroOk: cfgHeroOk, ensureBlue: ensureBlue, hpDiagTick: hpDiagTick, invBegin: invBegin, invEnd: invEnd, invTake: invTake, invTickRun: invTickRun, applyBlue: applyBlue, blueKeyOf: blueKeyOf, clearActiveRun: clearActiveRun, spTrigDiag: spTrigDiag, spDiag2: spDiag2, spDiag: spDiag, mpUiRefresh: mpUiRefresh, spFill: spFill, mpUiShow: mpUiShow, mpSeatByTime: mpSeatByTime, seatFull: seatFull, selfPlayer: selfPlayer, spPotCheck: spPotCheck, actCaller: actCaller, samePlayer: samePlayer, isLiveHero: isLiveHero, countAliveHeroes: countAliveHeroes, trySwitchOnDie: trySwitchOnDie, f2: f2, potGrant: potGrant, potFixAll: potFixAll, potNormalize: potNormalize, potAuditAll: potAuditAll, rememberPotM: rememberPotM, restorePotM: restorePotM, restoreHpLater: restoreHpLater, roomSchedule: roomSchedule, roomRun: roomRun, mpRecord: mpRecord, mpRateProbe: mpRateProbe, mpApplyProbe: mpApplyProbe, mpProbeAll: mpProbeAll, mpSample: mpSample, mpApply: mpApply, mpOf: mpOf, mpTrace: mpTrace, spProbe: spProbe, mpPendRun: mpPendRun, potOwnedBy: potOwnedBy, potDropForeign: potDropForeign, battleGuard: battleGuard, potClean: potClean, mpAllProbe: mpAllProbe, sameAttrOf: sameAttrOf, staleCheck: staleCheck, purgeBagForeign: purgeBagForeign, mpResyncAll: mpResyncAll, potDetailOne: potDetailOne, potOwnLog: potOwnLog, mpTick: mpTick, spTick: spTick, ensureUltraChain: ensureUltraChain, spApply: spApply, spRecord: spRecord, spAfter: spAfter, hasTrig5317: hasTrig5317, ultraChainCount: ultraChainCount, mpGuardOne: mpGuardOne, spIcon: spIcon, ensureMaxMpAdd2: ensureMaxMpAdd2, skill3Probe: skill3Probe, writeMp: writeMp, ensureUltraIcon: ensureUltraIcon, ensureMaxMpAdd2All: ensureMaxMpAdd2All, ultraRowFor: ultraRowFor, spPotProbe: spPotProbe, buildTriggers: buildTriggers, trigBlessIds: trigBlessIds, mpKeyOf: mpKeyOf, activate: activate, deactivate: deactivate, retargetCamera: retargetCamera, mpSnapSeed: mpSnapSeed, spPaint: spPaint, potField: potField, mpRestoreFromSnap: mpRestoreFromSnap, spEnsureSelfStatus: spEnsureSelfStatus, spChain3: spChain3, stSample: stSample, stOf: stOf, hpTick: hpTick, stApply: stApply, stBaseSet: stBaseSet, stBaseOf: stBaseOf, stBaseFeed: stBaseFeed, projectionGate: projectionGate, presetIds: presetIds, gameHeroId: gameHeroId, setProjection: setProjection, getProjection: getProjection, hotkeys: hotkeys, readSwitchScheme: readSwitchScheme, readSwitchBindings: readSwitchBindings, parseKeySpec: parseKeySpec, jointMult: jointMult, effectiveJointMult: effectiveJointMult, normalizeJointMult: normalizeJointMult, scaleIntByMult: scaleIntByMult, scaleFloatByMult: scaleFloatByMult, ensureBurstTrigger: ensureBurstTrigger, installSpecWidgetHook: installSpecWidgetHook, syncActorSpecWidget: syncActorSpecWidget, genMemberFesActor: genMemberFesActor, createMember: createMember, burstChainCount: burstChainCount, isActorInBurst: isActorInBurst, clearActorBurst: clearActorBurst, initSharedRes: initSharedRes, syncSharedResFromActive: syncSharedResFromActive, applySharedResToMember: applySharedResToMember, isBattleReadyState: isBattleReadyState, resetRoomBehit: resetRoomBehit, sampleRoomBehit: sampleRoomBehit, installPerfectPassHook: installPerfectPassHook, syncTimeoutBuffForActor: syncTimeoutBuffForActor, clearImmortalLock: clearImmortalLock, isEnterStageInFlight: isEnterStageInFlight, ensureTagTriggers: ensureTagTriggers, collectMemberDataMap: collectMemberDataMap, restoreMemberDataOnBuild: restoreMemberDataOnBuild, restoreMemberSlResources: restoreMemberSlResources, installEnterExitHooks: installEnterExitHooks, installBreedBlessHook: installBreedBlessHook, syncMemberBlessTriggers: syncMemberBlessTriggers, refreshBlessHudList: refreshBlessHudList, syncServerResFesActor: syncServerResFesActor, buildBlessGenFor: buildBlessGenFor, normalizeFactorsArr: normalizeFactorsArr, isModHeroId: isModHeroId, isJointBreedSquad: isJointBreedSquad, isChallengeSquad: isChallengeSquad, isBossRushSquad: isBossRushSquad, isTryoutSquad: isTryoutSquad, challengeRunInst: challengeRunInst, bossRushRunInst: bossRushRunInst, applySharedResAll: applySharedResAll, refreshResHud: refreshResHud, reviveAtOneHp: reviveAtOneHp, fp: fp, isTetheredLoopingVanillaBullet: isTetheredLoopingVanillaBullet, cleanupTetheredBulletsOnDeactivate: cleanupTetheredBulletsOnDeactivate, scaleMonsterHp4x: scaleMonsterHp4x, applyBgAttrBonusAndSync: applyBgAttrBonusAndSync, applyBgStaticAttrsAndSync: applyBgStaticAttrsAndSync, syncFgAttrsFromServerAndLive: syncFgAttrsFromServerAndLive, applyBgHpRecoveryAndSync: applyBgHpRecoveryAndSync, refreshMemberLiveAttrsFromFes: refreshMemberLiveAttrsFromFes, installBreedSquadHooks: installBreedSquadHooks, syncSeqPickedMember: syncSeqPickedMember, updateSeqPickBanner: updateSeqPickBanner, potStateSig: potStateSig, syncSharedFlasksFromDungeon: syncSharedFlasksFromDungeon, syncDungeonBlessStateForSwitch: syncDungeonBlessStateForSwitch, appendDamagePotentialGroups: appendDamagePotentialGroups, attachDamagePotentialIconTrigger: attachDamagePotentialIconTrigger, saveSettlementSnapshot: saveSettlementSnapshot, finalizeAllSquadFesActors: finalizeAllSquadFesActors, syncSharedResToMembersFes: syncSharedResToMembersFes, applyDunResDelta: applyDunResDelta, quarterSkipPointCount: quarterSkipPointCount, syncMemberSanBuffTriggers: syncMemberSanBuffTriggers, syncMemberSpecialRoomTriggers: syncMemberSpecialRoomTriggers, resetSquadCombatCarryOnRoom: resetSquadCombatCarryOnRoom, refreshShieldVfxOnActor: refreshShieldVfxOnActor, captureShieldAndJinOnLeave: captureShieldAndJinOnLeave, applyShieldAndJinOnEnter: applyShieldAndJinOnEnter, jinTimeTick: jinTimeTick, restoreJinTriggerCd: restoreJinTriggerCd, squadComboTick: squadComboTick, syncSquadComboOnSwitch: syncSquadComboOnSwitch, syncAllMembersSanBuffs: syncAllMembersSanBuffs, activeSan8356BurstGain: activeSan8356BurstGain, queueFlask8356Check: queueFlask8356Check, installFlaskBurstHook: installFlaskBurstHook, flaskBurstTick: flaskBurstTick, calcJointSquadAvgScore: calcJointSquadAvgScore, isSaneFlaskVal: isSaneFlaskVal, refreshGuarded: refreshGuarded, persistActiveRun: persistActiveRun, syncActiveRunMemberUids: syncActiveRunMemberUids, cpRoomKeyOf: cpRoomKeyOf, computeSlSelfAttrDiff: computeSlSelfAttrDiff, spShopCutsceneReason: spShopCutsceneReason, cutsceneSwitchBlockReason: cutsceneSwitchBlockReason, cameraCutsceneState: cameraCutsceneState, isFtgOrMultiFollowTarget: isFtgOrMultiFollowTarget, applyBossKillRecoveryToBenched: applyBossKillRecoveryToBenched, rescueLingeringFromOhko: rescueLingeringFromOhko, installNotifyDieHook: installNotifyDieHook, collectSurvivingSquad: collectSurvivingSquad, computeVictoryPositions: computeVictoryPositions, summonBenchedMemberForVictory: summonBenchedMemberForVictory, runFinalVictoryLineupSequence: runFinalVictoryLineupSequence, installBreedVictoryHooks: installBreedVictoryHooks },
+    __t: { squadCfg: squadCfg, cfgDefs: cfgDefs, cfgHeroOk: cfgHeroOk, ensureBlue: ensureBlue, hpDiagTick: hpDiagTick, invBegin: invBegin, invEnd: invEnd, invTake: invTake, invTickRun: invTickRun, applyBlue: applyBlue, blueKeyOf: blueKeyOf, clearActiveRun: clearActiveRun, spTrigDiag: spTrigDiag, spDiag2: spDiag2, spDiag: spDiag, mpUiRefresh: mpUiRefresh, spFill: spFill, mpUiShow: mpUiShow, mpSeatByTime: mpSeatByTime, seatFull: seatFull, selfPlayer: selfPlayer, spPotCheck: spPotCheck, actCaller: actCaller, samePlayer: samePlayer, isLiveHero: isLiveHero, countAliveHeroes: countAliveHeroes, trySwitchOnDie: trySwitchOnDie, f2: f2, potGrant: potGrant, potFixAll: potFixAll, potNormalize: potNormalize, potAuditAll: potAuditAll, rememberPotM: rememberPotM, restorePotM: restorePotM, restoreHpLater: restoreHpLater, roomSchedule: roomSchedule, roomRun: roomRun, mpRecord: mpRecord, mpRateProbe: mpRateProbe, mpApplyProbe: mpApplyProbe, mpProbeAll: mpProbeAll, mpSample: mpSample, mpApply: mpApply, mpOf: mpOf, mpTrace: mpTrace, spProbe: spProbe, mpPendRun: mpPendRun, potOwnedBy: potOwnedBy, potDropForeign: potDropForeign, battleGuard: battleGuard, potClean: potClean, mpAllProbe: mpAllProbe, sameAttrOf: sameAttrOf, staleCheck: staleCheck, purgeBagForeign: purgeBagForeign, mpResyncAll: mpResyncAll, potDetailOne: potDetailOne, potOwnLog: potOwnLog, mpTick: mpTick, spTick: spTick, ensureUltraChain: ensureUltraChain, spApply: spApply, spRecord: spRecord, spAfter: spAfter, hasTrig5317: hasTrig5317, ultraChainCount: ultraChainCount, mpGuardOne: mpGuardOne, spIcon: spIcon, ensureMaxMpAdd2: ensureMaxMpAdd2, skill3Probe: skill3Probe, writeMp: writeMp, ensureUltraIcon: ensureUltraIcon, ensureMaxMpAdd2All: ensureMaxMpAdd2All, ultraRowFor: ultraRowFor, spPotProbe: spPotProbe, buildTriggers: buildTriggers, trigBlessIds: trigBlessIds, mpKeyOf: mpKeyOf, activate: activate, deactivate: deactivate, retargetCamera: retargetCamera, mpSnapSeed: mpSnapSeed, spPaint: spPaint, potField: potField, mpRestoreFromSnap: mpRestoreFromSnap, spEnsureSelfStatus: spEnsureSelfStatus, spChain3: spChain3, stSample: stSample, stOf: stOf, hpTick: hpTick, stApply: stApply, stBaseSet: stBaseSet, stBaseOf: stBaseOf, stBaseFeed: stBaseFeed, projectionGate: projectionGate, presetIds: presetIds, gameHeroId: gameHeroId, setProjection: setProjection, getProjection: getProjection, hotkeys: hotkeys, readSwitchScheme: readSwitchScheme, readSwitchBindings: readSwitchBindings, parseKeySpec: parseKeySpec, readPrefixPair: readPrefixPair, normalizePrefixKey: normalizePrefixKey, stripKeyModifiers: stripKeyModifiers, startAssistCd: startAssistCd, tagCdRemSec: tagCdRemSec, assistCdRemSec: assistCdRemSec, jointMult: jointMult, effectiveJointMult: effectiveJointMult, normalizeJointMult: normalizeJointMult, scaleIntByMult: scaleIntByMult, scaleFloatByMult: scaleFloatByMult, ensureBurstTrigger: ensureBurstTrigger, installSpecWidgetHook: installSpecWidgetHook, syncActorSpecWidget: syncActorSpecWidget, genMemberFesActor: genMemberFesActor, createMember: createMember, burstChainCount: burstChainCount, isActorInBurst: isActorInBurst, clearActorBurst: clearActorBurst, initSharedRes: initSharedRes, syncSharedResFromActive: syncSharedResFromActive, applySharedResToMember: applySharedResToMember, isBattleReadyState: isBattleReadyState, resetRoomBehit: resetRoomBehit, sampleRoomBehit: sampleRoomBehit, installPerfectPassHook: installPerfectPassHook, syncTimeoutBuffForActor: syncTimeoutBuffForActor, clearImmortalLock: clearImmortalLock, isEnterStageInFlight: isEnterStageInFlight, ensureTagTriggers: ensureTagTriggers, collectMemberDataMap: collectMemberDataMap, restoreMemberDataOnBuild: restoreMemberDataOnBuild, restoreMemberSlResources: restoreMemberSlResources, installEnterExitHooks: installEnterExitHooks, installBreedBlessHook: installBreedBlessHook, syncMemberBlessTriggers: syncMemberBlessTriggers, refreshBlessHudList: refreshBlessHudList, syncServerResFesActor: syncServerResFesActor, buildBlessGenFor: buildBlessGenFor, normalizeFactorsArr: normalizeFactorsArr, isModHeroId: isModHeroId, isJointBreedSquad: isJointBreedSquad, isChallengeSquad: isChallengeSquad, isBossRushSquad: isBossRushSquad, isTryoutSquad: isTryoutSquad, challengeRunInst: challengeRunInst, bossRushRunInst: bossRushRunInst, applySharedResAll: applySharedResAll, refreshResHud: refreshResHud, reviveAtOneHp: reviveAtOneHp, fp: fp, isTetheredLoopingVanillaBullet: isTetheredLoopingVanillaBullet, cleanupTetheredBulletsOnDeactivate: cleanupTetheredBulletsOnDeactivate, scaleMonsterHp4x: scaleMonsterHp4x, applyBgAttrBonusAndSync: applyBgAttrBonusAndSync, applyBgStaticAttrsAndSync: applyBgStaticAttrsAndSync, syncFgAttrsFromServerAndLive: syncFgAttrsFromServerAndLive, applyBgHpRecoveryAndSync: applyBgHpRecoveryAndSync, refreshMemberLiveAttrsFromFes: refreshMemberLiveAttrsFromFes, installBreedSquadHooks: installBreedSquadHooks, syncSeqPickedMember: syncSeqPickedMember, updateSeqPickBanner: updateSeqPickBanner, potStateSig: potStateSig, syncSharedFlasksFromDungeon: syncSharedFlasksFromDungeon, syncDungeonBlessStateForSwitch: syncDungeonBlessStateForSwitch, appendDamagePotentialGroups: appendDamagePotentialGroups, attachDamagePotentialIconTrigger: attachDamagePotentialIconTrigger, saveSettlementSnapshot: saveSettlementSnapshot, finalizeAllSquadFesActors: finalizeAllSquadFesActors, syncSharedResToMembersFes: syncSharedResToMembersFes, applyDunResDelta: applyDunResDelta, quarterSkipPointCount: quarterSkipPointCount, syncMemberSanBuffTriggers: syncMemberSanBuffTriggers, syncMemberSpecialRoomTriggers: syncMemberSpecialRoomTriggers, resetSquadCombatCarryOnRoom: resetSquadCombatCarryOnRoom, refreshShieldVfxOnActor: refreshShieldVfxOnActor, captureShieldAndJinOnLeave: captureShieldAndJinOnLeave, applyShieldAndJinOnEnter: applyShieldAndJinOnEnter, jinTimeTick: jinTimeTick, restoreJinTriggerCd: restoreJinTriggerCd, squadComboTick: squadComboTick, syncSquadComboOnSwitch: syncSquadComboOnSwitch, syncAllMembersSanBuffs: syncAllMembersSanBuffs, activeSan8356BurstGain: activeSan8356BurstGain, queueFlask8356Check: queueFlask8356Check, installFlaskBurstHook: installFlaskBurstHook, flaskBurstTick: flaskBurstTick, calcJointSquadAvgScore: calcJointSquadAvgScore, isSaneFlaskVal: isSaneFlaskVal, refreshGuarded: refreshGuarded, persistActiveRun: persistActiveRun, syncActiveRunMemberUids: syncActiveRunMemberUids, cpRoomKeyOf: cpRoomKeyOf, computeSlSelfAttrDiff: computeSlSelfAttrDiff, spShopCutsceneReason: spShopCutsceneReason, cutsceneSwitchBlockReason: cutsceneSwitchBlockReason, cameraCutsceneState: cameraCutsceneState, isFtgOrMultiFollowTarget: isFtgOrMultiFollowTarget, applyBossKillRecoveryToBenched: applyBossKillRecoveryToBenched, rescueLingeringFromOhko: rescueLingeringFromOhko, installNotifyDieHook: installNotifyDieHook, collectSurvivingSquad: collectSurvivingSquad, computeVictoryPositions: computeVictoryPositions, summonBenchedMemberForVictory: summonBenchedMemberForVictory, runFinalVictoryLineupSequence: runFinalVictoryLineupSequence, installBreedVictoryHooks: installBreedVictoryHooks },
     members: function () { return S.members; },
     __test: function () { return { squadCfg: squadCfg, cfgDefs: cfgDefs, cfgHeroOk: cfgHeroOk, onDie: onDie, room: room, reviveAtOneHp: reviveAtOneHp, roomKeyOf: roomKeyOf, invTake: invTake, invBegin: invBegin, invEnd: invEnd, invTickRun: invTickRun, applyBlue: applyBlue, ensure: ensure }; }
   };
